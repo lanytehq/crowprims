@@ -39,6 +39,9 @@ CROWPRIMS_RELEASE_TAG="$tag" "$root/scripts/verify-pinned-tag.sh" --published
 
 commit="$(git rev-parse "refs/tags/${tag}^{commit}")"
 object="$(git rev-parse "refs/tags/${tag}")"
+# The inventory below comes from the working-tree declaration, which must be
+# the tagged commit's own.
+release_declaration_at_commit "$commit" || die "check out the tagged commit to stage $tag"
 
 if [[ "$(release_gh repo view "$CROWPRIMS_REPOSITORY" --json nameWithOwner --jq .nameWithOwner)" != "$CROWPRIMS_REPOSITORY" ]]; then
 	die 'GitHub repository identity mismatch'

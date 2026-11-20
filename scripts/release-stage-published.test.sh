@@ -87,6 +87,20 @@ BAD_TARGET="$(printf '%040d' 2)" refused 'must be published \(non-draft\) at the
 printf 'other key\n' >"$scratch/remote/crowprims-minisign.pub"
 refused 'public material differs from verified commit \(docs/security/crowprims-minisign.pub\)'
 rm -rf "$scratch/remote" && cp -R "$scratch/remote.good" "$scratch/remote"
+# The inventory comes from the tagged declaration: a working-tree platform
+# list that drifted from it (even consistently with a smaller remote set) is
+# refused before anything is downloaded.
+grep -v '^windows-arm64 ' config/release/binary-platforms.txt >"$scratch/platforms"
+cp "$scratch/platforms" config/release/binary-platforms.txt
+rm "$scratch/remote/crowprims-1.2.3-windows-arm64.zip"
+: >"$scratch/calls"
+refused 'release declaration config/release/binary-platforms.txt differs from the tagged commit'
+if grep -q '^release download' "$scratch/calls"; then
+	echo 'error: assets were downloaded under a drifted declaration' >&2
+	exit 1
+fi
+git checkout -q -- config/release/binary-platforms.txt
+rm -rf "$scratch/remote" && cp -R "$scratch/remote.good" "$scratch/remote"
 # An unexpected or missing asset changes the inventory.
 printf extra >"$scratch/remote/extra.txt"
 refused 'published GitHub release asset inventory mismatch'
