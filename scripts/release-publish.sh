@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Maintainer promotion of a verified, exact draft release, then an independent
+# read of the published result (scripts/release-verify-publication.sh).
+#
+# Before publication the staged set is verified again, the pre-publication
+# record is written beside it (dist/release.record), and the remote draft is
+# re-read and compared with that record. Only then is the draft published, with
+# the declared intent: not a prerelease, marked latest.
+#
+# Outcome (exit status, also printed as "outcome=<name> cause=<cause>"):
+#   0      complete: published, immutable and verified
+#   10     staged-unpublished: a check before publication failed; the draft
+#          was not changed
+#   12     publication-unknown: the release state could not be read first
+#   11-27  publication-failed, publication-unknown or
+#          published-but-verification-failed, as reported by
+#          scripts/release-verify-publication.sh after the publication request
+# None but 0 is complete. A published release is never deleted, re-created or
+# re-uploaded to repair a failure; re-run the read with
+# `make release-verify-publication`.
+#
+# Usage: release-publish.sh [dir]   (CROWPRIMS_RELEASE_TAG required)
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root"
+# shellcheck source=scripts/release-common.sh
+source "$root/scripts/release-common.sh"
+directory="${1:-dist/release}"
+tag="$(release_tag)"
+
+staged() {
+	echo "error: $1; the draft was not published" >&2
+	echo "outcome=staged-unpublished cause=$1" >&2
+	exit 10
+}
+# Each check runs as its own process, so its failure is never masked.
+check() {
+	local cause="$1"
+	shift
+	"$@" || staged "$cause"
+}
+in_child() {
+	bash -c 'set -euo pipefail; source "$1/scripts/release-common.sh"; shift; "$@"' _ "$root" "$@"
+}
+
+# A release that is already published is never edited again: the actual state
+# is read first, and a published release goes straight to verification.
+state="$(release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" --jq .draft 2>/dev/null)" || {
+	echo "error: release $tag state could not be read before publication" >&2
+	echo "outcome=publication-unknown cause=release $tag state could not be read before publication" >&2
+	exit 12
+}
+case "$state" in
+true) ;;
+false)
+	echo "note: release $tag is already published; verifying it, not publishing again" >&2
+	exec "$root/scripts/release-verify-publication.sh" "$directory"
+	;;
+*)
+	echo "error: release $tag reports no draft state" >&2
+	echo "outcome=publication-unknown cause=release $tag reports no draft state" >&2
+	exit 12
+	;;
+esac
+
+check 'staged inventory' "$root/scripts/validate-release-assets.sh" "$directory" signed
+check 'staged checksums' "$root/scripts/verify-checksums.sh" "$directory"
+check 'staged public material' "$root/scripts/verify-staged-public.sh" "$directory"
+check 'staged signatures' "$root/scripts/verify-signatures.sh" "$directory"
+check 'tag identity' in_child require_published_anchor "$directory"
+check 'pre-publication record' in_child write_publication_record "$directory"
+check 'remote draft differs from the pre-publication record' in_child verify_remote_release_record "$directory"
+# Immediately before the publication request, the tag and declaration again.
+check 'tag identity' in_child require_published_anchor "$directory"
+
+status=0
+release_gh release edit "$tag" --repo "$CROWPRIMS_REPOSITORY" --draft=false --prerelease=false --latest || status=$?
+if ((status != 0)); then
+	echo "warning: the publication request failed (exit $status); reading the actual release state" >&2
+fi
+exec "$root/scripts/release-verify-publication.sh" "$directory"

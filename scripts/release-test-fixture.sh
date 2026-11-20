@@ -118,3 +118,93 @@ fixture_messages() {
 			"$subject" >"$dir/${tag//\//__}.txt"
 	done
 }
+
+# fixture_release_gh <bin dir>: a stateful fake gh for the draft, upload and
+# publication controls. Remote assets live in FIXTURE_REMOTE, release state in
+# FIXTURE_STATE (a "published" marker), and every call is logged to
+# FIXTURE_CALLS. Variables shape the remote answers:
+#   BAD_TARGET       draft targetCommitish before publication
+#   PUBLIC=1         the draft view reports a published release
+#   PUBLISH_FAIL=1   the publication request fails and publishes nothing
+#   PUBLISH_NOOP=1   the publication request succeeds and publishes nothing
+#   SWAP_ON_PUBLISH  a script run when the release is published (replaces
+#                    remote assets after the pre-publication check)
+#   API_DOWN=1       the release object cannot be read after publication
+#   API_DOWN=always  the release object cannot be read at all
+#   IMMUTABLE        true (default), false or absent
+#   AFTER_TARGET     target_commitish after publication
+#   PRERELEASE       false (default) or true
+#   LATEST           the latest release tag (default v1.2.3)
+#   ATTEST_FAIL=1    the release attestation check fails
+#   ASSET_ATTEST_FAIL=<name>  the asset attestation check fails for that asset
+fixture_release_gh() {
+	mkdir -p "$1"
+	cat >"$1/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$FIXTURE_CALLS"
+published=false
+[[ -e "$FIXTURE_STATE/published" ]] && published=true
+filter= prev=
+for arg in "$@"; do
+	[[ "$prev" != --jq ]] || filter="$arg"
+	prev="$arg"
+done
+emit() { if [[ -n "$filter" ]]; then jq -r "$filter"; else cat; fi; }
+case "$1 $2" in
+'repo view') echo lanytehq/crowprims ;;
+'release view')
+	draft=true
+	[[ "$published" == false && "${PUBLIC:-0}" != 1 ]] || draft=false
+	python3 - "$FIXTURE_REMOTE" "${BAD_TARGET:-$FIXTURE_COMMIT}" "$draft" <<'PY'
+import json, pathlib, sys
+print(json.dumps({"tagName": "v1.2.3", "targetCommitish": sys.argv[2], "isDraft": sys.argv[3] == "true",
+                  "assets": [{"name": p.name} for p in sorted(pathlib.Path(sys.argv[1]).iterdir())]}))
+PY
+	;;
+'release download')
+	while [[ $# -gt 0 ]]; do [[ "$1" != --dir ]] || { destination="$2"; break; }; shift; done
+	cp "$FIXTURE_REMOTE/"* "$destination/" ;;
+'release upload')
+	for file in "$@"; do [[ ! -f "$file" ]] || cp "$file" "$FIXTURE_REMOTE/"; done ;;
+'release edit')
+	if [[ " $* " == *' --draft=false '* ]]; then
+		[[ "${PUBLISH_FAIL:-0}" != 1 ]] || { echo 'HTTP 502' >&2; exit 1; }
+		if [[ "${PUBLISH_NOOP:-0}" != 1 ]]; then
+			touch "$FIXTURE_STATE/published"
+			[[ -z "${SWAP_ON_PUBLISH:-}" ]] || "$SWAP_ON_PUBLISH"
+		fi
+	fi
+	echo edited ;;
+'api repos/lanytehq/crowprims/releases/tags/v1.2.3')
+	[[ "${API_DOWN:-0}" != always ]] || { echo 'HTTP 503' >&2; exit 1; }
+	[[ "${API_DOWN:-0}" != 1 || "$published" == false ]] || { echo 'HTTP 503' >&2; exit 1; }
+	draft=true
+	target="${BAD_TARGET:-$FIXTURE_COMMIT}"
+	if [[ "$published" == true ]]; then draft=false; target="${AFTER_TARGET:-$FIXTURE_COMMIT}"; fi
+	python3 - "$FIXTURE_REMOTE" "$target" "$draft" "${IMMUTABLE:-true}" "${PRERELEASE:-false}" <<'PY' | emit
+import json, pathlib, sys
+remote, target, draft, immutable, prerelease = sys.argv[1:]
+release = {"tag_name": "v1.2.3", "target_commitish": target, "draft": draft == "true",
+           "prerelease": prerelease == "true",
+           "assets": [{"name": p.name} for p in sorted(pathlib.Path(remote).iterdir())]}
+if draft == "false" and immutable != "absent":
+    release["immutable"] = immutable == "true"
+print(json.dumps(release))
+PY
+	;;
+'api repos/lanytehq/crowprims/releases/latest')
+	printf '{"tag_name": "%s"}\n' "${LATEST:-v1.2.3}" | emit ;;
+'release verify')
+	[[ "$3" == v1.2.3 && "$4 $5" == '--repo lanytehq/crowprims' && $# == 5 ]] || exit 1
+	[[ "${ATTEST_FAIL:-0}" != 1 ]] || { echo 'attestation not found' >&2; exit 1; }
+	echo verified ;;
+'release verify-asset')
+	[[ "$3" == v1.2.3 && -f "$4" && "$5 $6" == '--repo lanytehq/crowprims' && $# == 6 ]] || exit 1
+	[[ "$(basename "$4")" != "${ASSET_ATTEST_FAIL:-}" ]] || { echo 'asset attestation mismatch' >&2; exit 1; }
+	echo verified ;;
+*) exit 1 ;;
+esac
+SH
+	chmod +x "$1/gh"
+}

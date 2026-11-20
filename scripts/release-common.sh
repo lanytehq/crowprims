@@ -276,3 +276,100 @@ PYTHON
     read -r CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT <<<"$identity"
     export CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT
 }
+
+# The pre-publication verification record, beside the staged directory: the
+# anchored tag object and commit, the declaration blobs at that commit, the
+# signature result, and every signed asset's SHA-256 and size. It is written
+# once from the locally verified set; an existing record must be identical (a
+# retry of the same verified set) and is never replaced. Remote draft bytes
+# before publication and published bytes after it are judged against this
+# record, never against a digest set rebuilt from what is published.
+write_publication_record() (
+    local directory="$1" record tag anchor object commit declaration scratch
+    record="$directory.record"
+    anchor="$directory.anchor"
+    tag="$(release_tag)"
+    object="$(awk -F= '$1=="object" {print $2}' "$anchor")"
+    commit="$(awk -F= '$1=="commit" {print $2}' "$anchor")"
+    [[ "$object" =~ ^[0-9a-f]{40}$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+        echo 'error: staged anchor required for the pre-publication record' >&2
+        return 1
+    }
+    declaration="$(git -C "$(release_repo_root)" rev-parse "$commit:scripts/release-common.sh"):$(git -C "$(release_repo_root)" rev-parse "$commit:config/release/binary-platforms.txt")"
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/crowprims-record.XXXXXX")"
+    trap 'rm -rf "$scratch"' EXIT
+    release_signed_assets | LC_ALL=C sort >"$scratch/names"
+    python3 -I - "$directory" "$scratch/names" "$tag" "$object" "$commit" "$declaration" >"$scratch/record" <<'PYTHON'
+import hashlib
+import pathlib
+import sys
+directory, names, tag, object_id, commit, declaration = sys.argv[1:]
+print(f"tag={tag}\nobject={object_id}\ncommit={commit}\ndeclaration={declaration}\nsignatures=verified")
+for name in pathlib.Path(names).read_text().splitlines():
+    path = pathlib.Path(directory) / name
+    if path.is_symlink() or not path.is_file():
+        sys.exit(f"error: release asset is not a regular file: {name}")
+    data = path.read_bytes()
+    print(f"asset={hashlib.sha256(data).hexdigest()} {len(data)} {name}")
+PYTHON
+    if [[ -e "$record" || -L "$record" ]]; then
+        if [[ ! -f "$record" || -L "$record" ]] || ! cmp -s "$scratch/record" "$record"; then
+            echo 'error: an existing pre-publication record differs from the verified set; it is never replaced' >&2
+            return 1
+        fi
+    else
+        cp "$scratch/record" "$record"
+    fi
+)
+
+# release_record_field <record> <key>: one header field of a record.
+release_record_field() {
+    awk -F= -v key="$2" '$1==key {print substr($0, length(key) + 2); n++} END {exit n != 1}' "$1"
+}
+
+# release_record_compare <record> <directory>: the directory holds exactly the
+# recorded assets, each with the recorded size and SHA-256.
+release_record_compare() {
+    python3 -I - "$1" "$2" <<'PYTHON'
+import hashlib
+import pathlib
+import re
+import sys
+record, directory = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+if record.is_symlink() or not record.is_file():
+    sys.exit("error: pre-publication record missing")
+expected = {}
+for line in record.read_text().splitlines():
+    if line.startswith("asset="):
+        match = re.fullmatch(r"asset=([0-9a-f]{64}) ([0-9]+) ([^/\s]+)", line)
+        if not match or match.group(3) in expected:
+            sys.exit("error: malformed pre-publication record")
+        expected[match.group(3)] = (match.group(1), int(match.group(2)))
+if not expected:
+    sys.exit("error: malformed pre-publication record")
+actual = sorted(p.name for p in directory.iterdir())
+if actual != sorted(expected):
+    sys.exit("error: asset set differs from the pre-publication record")
+differ = []
+for name, (digest, size) in sorted(expected.items()):
+    path = directory / name
+    if path.is_symlink() or not path.is_file():
+        sys.exit(f"error: asset is not a regular file: {name}")
+    data = path.read_bytes()
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        differ.append(name)
+if differ:
+    sys.exit("error: asset bytes differ from the pre-publication record: " + ", ".join(differ))
+PYTHON
+}
+
+# The remote draft, immediately before publication: still a draft for the
+# anchored commit, with exactly the recorded assets and bytes.
+verify_remote_release_record() (
+    local directory="$1" remote_dir
+    remote_dir="$(mktemp -d)"
+    trap 'rm -rf "$remote_dir"' EXIT
+    assert_github_release_state release_signed_assets
+    release_gh release download "$(release_tag)" --repo "$CROWPRIMS_REPOSITORY" --pattern '*' --dir "$remote_dir"
+    release_record_compare "$directory.record" "$remote_dir"
+)

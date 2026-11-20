@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Publication outcomes against mocked remote state, without real API writes:
+# the pre-publication record and remote recheck, the publication request with
+# the declared intent, and the independent post-publication read. Every
+# failure reports its own outcome code and cause, and a failure before
+# publication never sends the publication request. Cryptographic checks are
+# covered by verify-signatures.test.sh and stubbed here.
+# shellcheck disable=SC2031 # The sourced release-common.sh assigns these names only inside its own subshell functions.
+set -euo pipefail
+# shellcheck source=scripts/release-test-fixture.sh
+source "$(dirname "$0")/release-test-fixture.sh"
+scratch="$fixture_dir"
+fixture="$scratch/repo"
+git init -q -b main "$fixture"
+git -C "$fixture" config user.name fixture
+git -C "$fixture" config user.email fixture@example.invalid
+git -C "$fixture" config commit.gpgsign false
+mkdir -p "$fixture/scripts" "$fixture/config/release" "$scratch/local" "$scratch/remote" "$scratch/state" "$scratch/bin"
+cp "$fixture_root/scripts/"{release-common.sh,release-gh.sh,release-publish.sh,release-verify-publication.sh,validate-release-assets.sh,verify-checksums.sh} "$fixture/scripts/"
+cp "$fixture_root/config/release/binary-platforms.txt" "$fixture/config/release/"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/verify-staged-public.sh"
+# Signatures verify locally; SIG_FAIL_PUBLISHED=1 fails them on the downloaded set.
+cat >"$fixture/scripts/verify-signatures.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "${SIG_FAIL_PUBLISHED:-0}" != 1 || "$1" == "$FIXTURE_LOCAL" ]]
+SH
+# The tag still resolves to the anchored object and commit, unless MOVED (at
+# any time) or MOVED_AFTER (once published) says otherwise.
+cat >"$fixture/scripts/release-verify-published-tag.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${MOVED:-0}" == 0 ]]
+[[ "${MOVED_AFTER:-0}" == 0 || ! -e "$FIXTURE_STATE/published" ]]
+[[ "$CROWPRIMS_EXPECTED_COMMIT" == "$(git rev-parse 'refs/tags/v1.2.3^{}')" ]]
+SH
+chmod +x "$fixture/scripts/"*.sh
+git -C "$fixture" add -A
+git -C "$fixture" commit -qm fixture
+git -C "$fixture" tag v1.2.3
+commit="$(git -C "$fixture" rev-parse HEAD)"
+export CROWPRIMS_RELEASE_TAG=v1.2.3
+# shellcheck source=scripts/release-common.sh
+source "$fixture/scripts/release-common.sh"
+while IFS= read -r name; do printf 'synthetic %s\n' "$name" >"$scratch/local/$name"; done < <(release_signable_assets)
+manifests() {
+	local files=()
+	while IFS= read -r name; do files+=("$name"); done < <(release_signable_assets | LC_ALL=C sort)
+	(
+		cd "$1"
+		shasum -a 256 ${files[@]+"${files[@]}"} >SHA256SUMS
+		shasum -a 512 ${files[@]+"${files[@]}"} >SHA512SUMS
+	)
+}
+manifests "$scratch/local"
+for signature in SHA256SUMS.minisig SHA512SUMS.minisig SHA256SUMS.asc SHA512SUMS.asc; do
+	printf 'synthetic signature\n' >"$scratch/local/$signature"
+done
+printf 'tag=v1.2.3\nobject=%040d\ncommit=%s\n' 1 "$commit" >"$scratch/local.anchor"
+cp "$scratch/local.anchor" "$scratch/ceremony.anchor"
+# An internally consistent replacement: a different archive with both
+# manifests regenerated to match it.
+cat >"$scratch/swap" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'replacement archive\n' >"$FIXTURE_REMOTE/crowprims-1.2.3-linux-amd64.tar.gz"
+cd "$FIXTURE_REMOTE"
+for manifest in SHA256SUMS:256 SHA512SUMS:512; do
+	file="${manifest%%:*}" bits="${manifest#*:}"
+	names="$(awk '{print $2}' "$file")"
+	# shellcheck disable=SC2086 # One name per word.
+	shasum -a "$bits" $names >"$file"
+done
+SH
+chmod +x "$scratch/swap"
+fixture_release_gh "$scratch/bin"
+export PATH="$scratch/bin:$PATH" FIXTURE_REMOTE="$scratch/remote" FIXTURE_COMMIT="$commit" FIXTURE_CALLS="$scratch/calls" \
+	FIXTURE_STATE="$scratch/state" FIXTURE_LOCAL="$scratch/local" CROWPRIMS_RELEASE_ANCHOR_FILE="$scratch/ceremony.anchor"
+cd "$fixture"
+
+reset_remote() {
+	rm -f "$scratch/state/published" "$scratch/remote/"*
+	cp "$scratch/local/"* "$scratch/remote/"
+	: >"$scratch/calls"
+}
+publish() { ./scripts/release-publish.sh "$scratch/local"; }
+verify_publication() { ./scripts/release-verify-publication.sh "$scratch/local"; }
+# outcome CODE NAME CAUSE COMMAND...: the command exits with CODE and reports
+# that outcome name and cause. Codes 1-10 also prove that the publication
+# request was never sent.
+outcome() {
+	local code="$1" name="$2" cause="$3" status=0
+	shift 3
+	"$@" >"$scratch/out" 2>&1 || status=$?
+	[[ "$status" == "$code" ]] || {
+		echo "error: $* exited $status, expected $code ($cause)" >&2
+		cat "$scratch/out" >&2
+		exit 1
+	}
+	if ! grep -q "^outcome=$name" "$scratch/out" || ! grep -qF -- "$cause" "$scratch/out"; then
+		echo "error: $* did not report outcome $name: $cause" >&2
+		cat "$scratch/out" >&2
+		exit 1
+	fi
+	if ((code > 0 && code < 11)) && grep -q -- '--draft=false' "$scratch/calls"; then
+		echo "error: the publication request was sent after: $cause" >&2
+		exit 1
+	fi
+}
+
+# Complete: published with the declared intent, then verified, including both
+# forge attestations with an explicit repository and tag for every asset.
+reset_remote
+outcome 0 complete 'outcome=complete' publish
+grep -qx 'release edit v1.2.3 --repo lanytehq/crowprims --draft=false --prerelease=false --latest' "$scratch/calls"
+grep -qx 'release verify v1.2.3 --repo lanytehq/crowprims' "$scratch/calls"
+[[ "$(grep -c '^release verify-asset v1\.2\.3 .* --repo lanytehq/crowprims$' "$scratch/calls")" == \
+	"$(release_signed_assets | wc -l | tr -d ' ')" ]]
+grep -q "^commit=$commit$" "$scratch/local.record"
+[[ "$(grep -c '^asset=' "$scratch/local.record")" == "$(release_signed_assets | wc -l | tr -d ' ')" ]]
+# Re-reading changes nothing and passes; re-running publish never edits again.
+: >"$scratch/calls"
+outcome 0 complete 'outcome=complete' verify_publication
+outcome 0 complete 'outcome=complete' publish
+if grep -q '^release edit' "$scratch/calls"; then
+	echo 'error: a published release was edited again' >&2
+	exit 1
+fi
+
+# Before publication: altered remote bytes, and an internally consistent
+# replacement set, are both judged against the record and never published.
+reset_remote
+printf poison >"$scratch/remote/crowprims-1.2.3-darwin-arm64.tar.gz"
+outcome 10 staged-unpublished 'remote draft differs from the pre-publication record' publish
+grep -q 'asset bytes differ from the pre-publication record: crowprims-1.2.3-darwin-arm64.tar.gz' "$scratch/out"
+reset_remote
+FIXTURE_REMOTE="$scratch/remote" "$scratch/swap"
+outcome 10 staged-unpublished 'remote draft differs from the pre-publication record' publish
+grep -q 'asset bytes differ from the pre-publication record: SHA256SUMS, SHA512SUMS, crowprims-1.2.3-linux-amd64.tar.gz' "$scratch/out"
+# A verified record is never replaced by a different set: a consistent local
+# swap (archive and manifests) after the record was written is refused.
+reset_remote
+cp -R "$scratch/local" "$scratch/local.saved"
+FIXTURE_REMOTE="$scratch/local" "$scratch/swap"
+outcome 10 staged-unpublished 'pre-publication record' publish
+grep -q 'existing pre-publication record differs from the verified set' "$scratch/out"
+rm -rf "$scratch/local"
+mv "$scratch/local.saved" "$scratch/local"
+# The tag moved before publication.
+reset_remote
+outcome 10 staged-unpublished 'tag identity' env MOVED=1 ./scripts/release-publish.sh "$scratch/local"
+# The release state cannot be read before publication.
+reset_remote
+outcome 12 publication-unknown 'could not be read before publication' env API_DOWN=always ./scripts/release-publish.sh "$scratch/local"
+if grep -q '^release edit' "$scratch/calls"; then
+	echo 'error: publication was requested without a readable release state' >&2
+	exit 1
+fi
+
+# The publication request fails, or returns without publishing.
+reset_remote
+outcome 11 publication-failed 'is still a draft' env PUBLISH_FAIL=1 ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 11 publication-failed 'is still a draft' env PUBLISH_NOOP=1 ./scripts/release-publish.sh "$scratch/local"
+# The release cannot be read after publication.
+reset_remote
+outcome 12 publication-unknown 'state could not be read' env API_DOWN=1 ./scripts/release-publish.sh "$scratch/local"
+
+# After publication, each verification failure has its own outcome.
+reset_remote
+outcome 21 published-verification-failed 'is not immutable (immutable=false)' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 21 published-verification-failed 'is not immutable (immutable=null)' env IMMUTABLE=absent ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 22 published-verification-failed 'another tag or target commit' env AFTER_TARGET="$(printf '%040d' 2)" ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 22 published-verification-failed 'no longer resolves to the recorded tag object' env MOVED_AFTER=1 ./scripts/release-publish.sh "$scratch/local"
+# An internally consistent replacement set after publication.
+reset_remote
+outcome 23 published-verification-failed 'asset bytes differ from the pre-publication record: SHA256SUMS, SHA512SUMS, crowprims-1.2.3-linux-amd64.tar.gz' \
+	env SWAP_ON_PUBLISH="$scratch/swap" ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 24 published-verification-failed 'manifests or signatures do not verify' env SIG_FAIL_PUBLISHED=1 ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 25 published-verification-failed 'attestation does not verify' env ATTEST_FAIL=1 ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 26 published-verification-failed 'asset attestation does not verify: SHA256SUMS' env ASSET_ATTEST_FAIL=SHA256SUMS ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 27 published-verification-failed 'is marked prerelease' env PRERELEASE=true ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 27 published-verification-failed 'is not the latest release (latest is v1.2.2)' env LATEST=v1.2.2 ./scripts/release-publish.sh "$scratch/local"
+
+# Nothing is judged without the record for this tag.
+mv "$scratch/local.record" "$scratch/record.saved"
+expect_fail_with 'pre-publication record .* is required' ./scripts/release-verify-publication.sh "$scratch/local"
+sed 's/^tag=v1.2.3$/tag=v1.2.2/' "$scratch/record.saved" >"$scratch/local.record"
+expect_fail_with 'is not a pre-publication record for v1.2.3' ./scripts/release-verify-publication.sh "$scratch/local"
+mv "$scratch/record.saved" "$scratch/local.record"
+echo '[ok] publication outcomes: record, remote recheck, intent, immutability, tag binding, bytes, signatures and attestations'
