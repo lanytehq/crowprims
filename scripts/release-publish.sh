@@ -50,6 +50,7 @@ check() {
 	shift
 	"$@" || staged "$cause"
 }
+# shellcheck disable=SC2329 # Invoked through check.
 in_child() {
 	bash -c 'set -euo pipefail; source "$1/scripts/release-common.sh"; shift; "$@"' _ "$root" "$@"
 }

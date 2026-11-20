@@ -23,6 +23,7 @@
 #   2   nothing judged: no valid record or tag input
 #
 # Usage: release-verify-publication.sh [dir]   (CROWPRIMS_RELEASE_TAG required)
+# shellcheck disable=SC2031 # The sourced release-common.sh assigns these names only inside its own subshell functions.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
