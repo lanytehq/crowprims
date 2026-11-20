@@ -278,6 +278,32 @@ if find "$scratch" -maxdepth 1 -name 'local.record.*' | grep -q .; then
 	exit 1
 fi
 mv "$scratch/record.saved" "$scratch/local.record"
+# A directory, or a symlink to one, at the record path is not a record: the
+# hard link that lands inside it is removed and the run fails.
+mv "$scratch/local.record" "$scratch/record.saved"
+for shape in directory symlink; do
+	reset_remote
+	mkdir "$scratch/record-dir"
+	if [[ "$shape" == directory ]]; then
+		mv "$scratch/record-dir" "$scratch/local.record"
+		inside="$scratch/local.record"
+	else
+		ln -s "$scratch/record-dir" "$scratch/local.record"
+		inside="$scratch/record-dir"
+	fi
+	outcome 10 staged-unpublished 'pre-publication record' publish
+	grep -q 'existing pre-publication record differs from the verified set' "$scratch/out"
+	[[ -z "$(find "$inside" -mindepth 1 -print)" ]] || {
+		echo "error: a record link was left inside the $shape" >&2
+		exit 1
+	}
+	if find "$scratch" -maxdepth 1 -name 'local.record.*' | grep -q .; then
+		echo 'error: a temporary record was left behind' >&2
+		exit 1
+	fi
+	rm -rf "$scratch/local.record" "$scratch/record-dir"
+done
+mv "$scratch/record.saved" "$scratch/local.record"
 # One local release operation per tag, wherever it stages: the lock lives in
 # the clone's common git directory, keyed by repository and tag. A lock taken
 # for another staging parent, or from another worktree of the clone, refuses

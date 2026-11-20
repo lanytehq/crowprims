@@ -335,7 +335,7 @@ release_unlock() {
 # before publication and published bytes after it are judged against this
 # record, never against a digest set rebuilt from what is published.
 write_publication_record() (
-    local directory="$1" record tag anchor object commit declaration scratch tmp
+    local directory="$1" record tag anchor object commit declaration scratch tmp inner
     record="$directory.record"
     anchor="$directory.anchor"
     tag="$(release_tag)"
@@ -366,11 +366,21 @@ PYTHON
     # a temporary file beside it and hard-linked into place, which fails if any
     # entry already holds the name, including one created by a concurrent writer
     # after this run started.
+    # ln into an existing directory (or a symlink to one) succeeds by creating a
+    # link inside it, so success counts only when the record path itself is a
+    # regular file that is the temporary file; a link made inside a directory
+    # is removed again.
     tmp="$(mktemp "$record.XXXXXX")"
     cat "$scratch/record" >"$tmp"
     if ln "$tmp" "$record" 2>/dev/null; then
-        rm -f "$tmp"
-        return 0
+        if [[ -f "$record" && ! -L "$record" && "$record" -ef "$tmp" ]]; then
+            rm -f "$tmp"
+            return 0
+        fi
+        inner="$record/$(basename "$tmp")"
+        if [[ -e "$inner" && "$inner" -ef "$tmp" ]]; then
+            rm -f "$inner"
+        fi
     fi
     rm -f "$tmp"
     if [[ -f "$record" && ! -L "$record" ]] && cmp -s "$scratch/record" "$record"; then
