@@ -7,6 +7,9 @@ cd "$root"
 source "$root/scripts/release-common.sh"
 export CROWPRIMS_RELEASE_TAG="${1:?canonical tag required}"
 directory="${2:-dist/release}"
+# One local release operation per tag at a time; the lock is released on exit.
+release_lock "$directory"
+trap release_unlock EXIT
 "$root/scripts/validate-release-assets.sh" "$directory" signed
 "$root/scripts/verify-checksums.sh" "$directory"
 "$root/scripts/verify-staged-public.sh" "$directory"

@@ -151,6 +151,14 @@ commit. To change one:
   before the first draft is created, and `refs/tags/v*` is under Tag Publish
   Protection (`make release-github-preflight`).
 
+One publisher per tag. Draft creation, upload and publication take a local
+lock (`dist/.crowprims-release-vX.Y.Z.lock`) for the tag and release it on
+exit, so two runs in one checkout cannot interleave; the lock cannot see
+another host. A maintainer who publishes from a different machine must agree
+with any other publisher, outside this tooling, that only one of them works on
+the tag. A lock left by a crashed run names its process and host; remove it
+only after confirming nothing else is running.
+
 Run from the trusted operator checkout of the tagged commit; release steps
 read the tagged commit as inert git objects, and the asset declaration
 (`scripts/release-common.sh`, `config/release/binary-platforms.txt`) must equal
@@ -175,7 +183,8 @@ its tagged copy.
 - [ ] `make release-publish`. It reads the release state first (a published
   release is only verified, never edited again), re-verifies the local set,
   writes the pre-publication record `dist/release.record` (tag object, commit,
-  declaration blobs, every asset's size and SHA-256; never replaced), compares
+  declaration blobs, every asset's size and SHA-256; installed with a
+  no-clobber hard link and never replaced), compares
   the remote draft's bytes with the record, publishes with
   `--draft=false --prerelease=false --latest`, and then reads the published
   release back (`scripts/release-verify-publication.sh`). Its exit status is
@@ -184,6 +193,7 @@ its tagged copy.
   | Code | Outcome | Meaning |
   | --- | --- | --- |
   | 0 | complete | published, immutable and verified |
+  | 3 | busy | another local release operation for this tag holds the lock; nothing was done |
   | 10 | staged-unpublished | a check before publication failed; the draft was not changed |
   | 11 | publication-failed | the release still reads as a draft |
   | 12 | publication-unknown | the release state could not be read |

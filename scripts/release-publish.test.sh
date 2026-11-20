@@ -190,6 +190,47 @@ outcome 27 published-verification-failed 'is marked prerelease' env PRERELEASE=t
 reset_remote
 outcome 27 published-verification-failed 'is not the latest release (latest is v1.2.2)' env LATEST=v1.2.2 ./scripts/release-publish.sh "$scratch/local"
 
+# Concurrent publishers. A record that appears between the start of the run
+# and its installation is never overwritten: the install is a no-clobber hard
+# link, so the run fails and the other writer's record is kept.
+reset_remote
+mv "$scratch/local.record" "$scratch/record.saved"
+real_ln="$(command -v ln)"
+mkdir -p "$scratch/race-bin"
+cat >"$scratch/race-bin/ln" <<SH
+#!/usr/bin/env bash
+for target in "\$@"; do :; done
+[[ "\$target" != *.record ]] || printf 'tag=v1.2.3\nforeign=record\n' >"\$target"
+exec "$real_ln" "\$@"
+SH
+chmod +x "$scratch/race-bin/ln"
+outcome 10 staged-unpublished 'pre-publication record' env PATH="$scratch/race-bin:$PATH" ./scripts/release-publish.sh "$scratch/local"
+grep -q 'existing pre-publication record differs from the verified set' "$scratch/out"
+grep -qx 'foreign=record' "$scratch/local.record" || {
+	echo 'error: a concurrently created record was overwritten' >&2
+	exit 1
+}
+if find "$scratch" -maxdepth 1 -name 'local.record.*' | grep -q .; then
+	echo 'error: a temporary record was left behind' >&2
+	exit 1
+fi
+mv "$scratch/record.saved" "$scratch/local.record"
+# One local release operation per tag: a held lock refuses the run before any
+# request, and a finished run leaves no lock behind.
+reset_remote
+mkdir "$scratch/.crowprims-release-v1.2.3.lock"
+printf 'pid=1 host=elsewhere\n' >"$scratch/.crowprims-release-v1.2.3.lock/owner"
+outcome 3 busy 'holds the lock' publish
+grep -q 'pid=1 host=elsewhere' "$scratch/out"
+if grep -q '^release edit' "$scratch/calls"; then
+	echo 'error: publication was requested while another operation held the lock' >&2
+	exit 1
+fi
+[[ -d "$scratch/.crowprims-release-v1.2.3.lock" ]] || { echo 'error: another operation lock was removed' >&2; exit 1; }
+rm -r "$scratch/.crowprims-release-v1.2.3.lock"
+outcome 0 complete 'outcome=complete' publish
+[[ ! -e "$scratch/.crowprims-release-v1.2.3.lock" ]] || { echo 'error: the release lock was left behind' >&2; exit 1; }
+
 # Nothing is judged without the record for this tag.
 mv "$scratch/local.record" "$scratch/record.saved"
 expect_fail_with 'pre-publication record .* is required' ./scripts/release-verify-publication.sh "$scratch/local"

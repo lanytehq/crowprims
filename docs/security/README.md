@@ -79,6 +79,12 @@ repository and tag. Each failure has its own outcome; only a fully verified
 release is complete. GitHub's release attestation supplements the OpenPGP and
 minisign chains; it does not replace them.
 
+The pre-publication record is installed atomically and never replaced, and
+draft creation, upload and publication for one tag are serialized by a local
+lock. That lock covers one checkout on one host only: there is one publisher
+per tag, and maintainers on different hosts coordinate outside this tooling
+before any of them stages, uploads or publishes it.
+
 Nothing is published to a package registry. Consumers pin a release tag from
 git.
 

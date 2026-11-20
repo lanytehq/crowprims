@@ -277,6 +277,34 @@ PYTHON
     export CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT
 }
 
+# release_lock <directory>: serialize the local release operations for one
+# tag (draft creation, upload, publication) with a lock directory beside the
+# staged directory. It is held until release_unlock, which the caller runs on
+# exit. A lock left behind by a crashed run names its owner and is removed by
+# hand only after confirming no other operation runs. The lock is local: two
+# hosts publishing one tag must coordinate outside this tooling (one publisher
+# per tag).
+release_lock() {
+    local directory="$1" tag parent lock
+    tag="$(release_tag)" || return 1
+    parent="$(dirname "$directory")"
+    mkdir -p "$parent"
+    lock="$parent/.crowprims-release-$tag.lock"
+    if ! mkdir -m 700 "$lock" 2>/dev/null; then
+        echo "error: another release operation for $tag holds $lock ($(cat "$lock/owner" 2>/dev/null || echo 'owner unknown')); one publisher per tag" >&2
+        return 1
+    fi
+    printf 'pid=%s host=%s\n' "$$" "$(hostname 2>/dev/null || echo unknown)" >"$lock/owner"
+    RELEASE_LOCK="$lock"
+}
+
+release_unlock() {
+    if [[ -n "${RELEASE_LOCK:-}" && -d "$RELEASE_LOCK" ]]; then
+        rm -rf "$RELEASE_LOCK"
+    fi
+    RELEASE_LOCK=
+}
+
 # The pre-publication verification record, beside the staged directory: the
 # anchored tag object and commit, the declaration blobs at that commit, the
 # signature result, and every signed asset's SHA-256 and size. It is written
@@ -285,7 +313,7 @@ PYTHON
 # before publication and published bytes after it are judged against this
 # record, never against a digest set rebuilt from what is published.
 write_publication_record() (
-    local directory="$1" record tag anchor object commit declaration scratch
+    local directory="$1" record tag anchor object commit declaration scratch tmp
     record="$directory.record"
     anchor="$directory.anchor"
     tag="$(release_tag)"
@@ -312,14 +340,22 @@ for name in pathlib.Path(names).read_text().splitlines():
     data = path.read_bytes()
     print(f"asset={hashlib.sha256(data).hexdigest()} {len(data)} {name}")
 PYTHON
-    if [[ -e "$record" || -L "$record" ]]; then
-        if [[ ! -f "$record" || -L "$record" ]] || ! cmp -s "$scratch/record" "$record"; then
-            echo 'error: an existing pre-publication record differs from the verified set; it is never replaced' >&2
-            return 1
-        fi
-    else
-        cp "$scratch/record" "$record"
+    # Installed atomically and never replaced: the complete record is written to
+    # a temporary file beside it and hard-linked into place, which fails if any
+    # entry already holds the name, including one created by a concurrent writer
+    # after this run started.
+    tmp="$(mktemp "$record.XXXXXX")"
+    cat "$scratch/record" >"$tmp"
+    if ln "$tmp" "$record" 2>/dev/null; then
+        rm -f "$tmp"
+        return 0
     fi
+    rm -f "$tmp"
+    if [[ -f "$record" && ! -L "$record" ]] && cmp -s "$scratch/record" "$record"; then
+        return 0
+    fi
+    echo 'error: an existing pre-publication record differs from the verified set; it is never replaced' >&2
+    return 1
 )
 
 # release_record_field <record> <key>: one header field of a record.

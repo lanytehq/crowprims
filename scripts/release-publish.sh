@@ -13,6 +13,8 @@
 #   10     staged-unpublished: a check before publication failed; the draft
 #          was not changed
 #   12     publication-unknown: the release state could not be read first
+#   3      busy: another local release operation for this tag holds the lock;
+#          nothing was done
 #   11-27  publication-failed, publication-unknown or
 #          published-but-verification-failed, as reported by
 #          scripts/release-verify-publication.sh after the publication request
@@ -28,6 +30,13 @@ cd "$root"
 source "$root/scripts/release-common.sh"
 directory="${1:-dist/release}"
 tag="$(release_tag)"
+
+# One local release operation per tag at a time; the lock is released on exit.
+release_lock "$directory" || {
+	echo "outcome=busy cause=another release operation for $tag holds the lock" >&2
+	exit 3
+}
+trap release_unlock EXIT
 
 staged() {
 	echo "error: $1; the draft was not published" >&2
@@ -55,7 +64,9 @@ case "$state" in
 true) ;;
 false)
 	echo "note: release $tag is already published; verifying it, not publishing again" >&2
-	exec "$root/scripts/release-verify-publication.sh" "$directory"
+	status=0
+	"$root/scripts/release-verify-publication.sh" "$directory" || status=$?
+	exit "$status"
 	;;
 *)
 	echo "error: release $tag reports no draft state" >&2
@@ -79,4 +90,6 @@ release_gh release edit "$tag" --repo "$CROWPRIMS_REPOSITORY" --draft=false --pr
 if ((status != 0)); then
 	echo "warning: the publication request failed (exit $status); reading the actual release state" >&2
 fi
-exec "$root/scripts/release-verify-publication.sh" "$directory"
+status=0
+"$root/scripts/release-verify-publication.sh" "$directory" || status=$?
+exit "$status"
