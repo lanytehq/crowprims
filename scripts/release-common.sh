@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Shared release asset and repository invariants.
+
+set -euo pipefail
+
+# shellcheck source=scripts/release-gh.sh
+source "$(dirname "${BASH_SOURCE[0]}")/release-gh.sh"
+
+CROWPRIMS_REPOSITORY="lanytehq/crowprims"
+
+release_repo_root() {
+    (cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+}
+
+release_version() {
+    local repo_path
+    repo_path="$(release_repo_root)"
+    local version
+    version="$(cat "$repo_path/VERSION")"
+    if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        echo "error: VERSION must contain one stable semantic version" >&2
+        return 1
+    fi
+    printf '%s\n' "$version"
+}
+
+release_tag() {
+    local tag="${1:-${CROWPRIMS_RELEASE_TAG:-}}"
+    if [[ -z "$tag" ]]; then
+        echo "error: CROWPRIMS_RELEASE_TAG is required" >&2
+        return 1
+    fi
+    if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        echo "error: release tag must be canonical vX.Y.Z" >&2
+        return 1
+    fi
+    printf '%s\n' "$tag"
+}
+
+# The release platform matrix, one line per command-line archive:
+# "<artifact suffix> <rust target> <archive extension>". The tag workflow's
+# build matrix must list the same rows (release-workflow-permissions.py).
+release_platforms() {
+    local file
+    file="$(release_repo_root)/config/release/binary-platforms.txt"
+    [[ -f "$file" && ! -L "$file" ]] || {
+        echo 'error: config/release/binary-platforms.txt is required' >&2
+        return 1
+    }
+    python3 -I - "$file" <<'PYTHON'
+import re
+import sys
+rows = []
+for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    if not line or line.startswith("#"):
+        continue
+    if not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64) [a-z0-9_]+-[a-z0-9_]+-[a-z0-9_-]+ (tar\.gz|zip)", line):
+        sys.exit("error: malformed binary-platforms.txt line")
+    suffix, _target, ext = line.split(" ")
+    if (ext == "zip") != suffix.startswith("windows-") or suffix in [r[0] for r in rows]:
+        sys.exit("error: malformed binary-platforms.txt line")
+    rows.append((suffix, ext))
+if not rows:
+    sys.exit("error: binary-platforms.txt lists no platform")
+for suffix, ext in rows:
+    print(suffix, ext)
+PYTHON
+}
+
+release_base_assets() {
+    local version platforms suffix ext
+    version="$(release_tag)"
+    version="${version#v}"
+    platforms="$(release_platforms)" || return 1
+    printf '%s\n' LICENSE-APACHE LICENSE-MIT NOTICE "sbom-${version}.cdx.json" "crowprims-${version}-src.tar.gz"
+    while read -r suffix ext; do
+        printf 'crowprims-%s-%s.%s\n' "$version" "$suffix" "$ext"
+    done <<<"$platforms"
+}
+
+# The source archive of a commit: git archive of the whole tree under a
+# versioned prefix. The tag workflow builds it; the maintainer rebuilds it from
+# the same commit and requires identical content.
+release_source_archive() {
+    local commit="$1" version="$2" output="$3"
+    git -C "$(release_repo_root)" archive --format=tar.gz --prefix="crowprims-${version}/" \
+        -o "$output" "$commit"
+}
+
+# The asset declaration (this file and binary-platforms.txt) is read from the
+# working tree, so it must be byte-identical to the verified tagged commit's
+# copy before any staged, signed, uploaded or published set is judged by it.
+release_declaration_at_commit() {
+    local commit="$1" repo_path path mode
+    repo_path="$(release_repo_root)"
+    for path in scripts/release-common.sh config/release/binary-platforms.txt; do
+        mode="$(git -C "$repo_path" ls-tree "$commit" -- "$path" | awk '{print $1}')"
+        if [[ "$mode" != 100644 && "$mode" != 100755 ]] || [[ ! -f "$repo_path/$path" || -L "$repo_path/$path" ]] ||
+            ! git -C "$repo_path" cat-file blob "$commit:$path" | cmp -s - "$repo_path/$path"; then
+            echo "error: release declaration $path differs from the tagged commit" >&2
+            return 1
+        fi
+    done
+}
+
+release_signable_assets() {
+    local tag
+    tag="$(release_tag)"
+    release_base_assets
+    printf 'release-notes-%s.md\n' "$tag"
+    printf '%s\n' expected-fingerprints.txt expected-fingerprints.ndjson crowprims-minisign.pub crowprims-release-signing-key.asc
+}
+
+release_checksummed_assets() {
+    release_signable_assets
+    printf '%s\n' SHA256SUMS SHA512SUMS
+}
+
+release_signed_without_keys_assets() {
+    release_checksummed_assets
+    # Both manifests carry both signatures: minisign and OpenPGP.
+    printf '%s\n' SHA256SUMS.minisig SHA512SUMS.minisig SHA256SUMS.asc SHA512SUMS.asc
+}
+
+release_signed_assets() {
+    release_signed_without_keys_assets
+}
+
+assert_exact_directory_inventory() (
+    local directory="$1"
+    local producer="$2"
+    if [[ ! -d "$directory" || -L "$directory" ]]; then
+        echo "error: release directory is absent or unsafe" >&2
+        return 1
+    fi
+
+    local expected_file actual_file
+    expected_file="$(mktemp "${TMPDIR:-/tmp}/crowprims-expected.XXXXXX")"
+    actual_file="$(mktemp "${TMPDIR:-/tmp}/crowprims-actual.XXXXXX")"
+    trap 'rm -f "$expected_file" "$actual_file"' EXIT
+
+    "$producer" | LC_ALL=C sort >"$expected_file"
+    find "$directory" -mindepth 1 -maxdepth 1 -print |
+        while IFS= read -r entry; do basename "$entry"; done |
+        LC_ALL=C sort >"$actual_file"
+
+    if ! cmp -s "$expected_file" "$actual_file"; then
+        echo "error: release directory inventory mismatch" >&2
+        diff -u "$expected_file" "$actual_file" >&2 || true
+        return 1
+    fi
+    while IFS= read -r name; do
+        if [[ ! -f "$directory/$name" || ! -s "$directory/$name" || -L "$directory/$name" ]]; then
+            echo "error: release asset is not a regular file: $name" >&2
+            return 1
+        fi
+    done <"$expected_file"
+)
+
+assert_github_release_state() (
+    local expected_assets_producer="$1" inventory_mode="${2:-exact}"
+    local tag repo_path tag_commit
+    tag="$(release_tag)"
+    repo_path="$(release_repo_root)"
+    tag_commit="$(git -C "$repo_path" rev-parse "refs/tags/${tag}^{}")"
+
+    if [[ -n "${GH_REPO+x}" ]]; then
+        echo "error: GH_REPO must be unset; repository authority is fixed" >&2
+        return 1
+    fi
+    for command_name in gh jq; do
+        command -v "$command_name" >/dev/null 2>&1 || {
+            echo "error: required release command is unavailable" >&2
+            return 1
+        }
+    done
+    if [[ "$(release_gh repo view "$CROWPRIMS_REPOSITORY" \
+        --json nameWithOwner --jq .nameWithOwner)" != "$CROWPRIMS_REPOSITORY" ]]; then
+        echo "error: GitHub repository identity mismatch" >&2
+        return 1
+    fi
+
+    local state expected actual
+    state="$(mktemp "${TMPDIR:-/tmp}/crowprims-release-state.XXXXXX")"
+    expected="$(mktemp "${TMPDIR:-/tmp}/crowprims-remote-expected.XXXXXX")"
+    actual="$(mktemp "${TMPDIR:-/tmp}/crowprims-remote-actual.XXXXXX")"
+    trap 'rm -f "$state" "$expected" "$actual"' EXIT
+    release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" \
+        --json tagName,targetCommitish,isDraft,assets >"$state"
+
+    if [[ "$(jq -r .tagName "$state")" != "$tag" ||
+    "$(jq -r .targetCommitish "$state")" != "$tag_commit" ||
+    "$(jq -r .isDraft "$state")" != "true" ]]; then
+        echo "error: GitHub release tag, target, or draft state mismatch" >&2
+        return 1
+    fi
+    "$expected_assets_producer" | LC_ALL=C sort >"$expected"
+    jq -r '.assets[].name' "$state" | LC_ALL=C sort >"$actual"
+    python3 - "$expected" "$actual" "$inventory_mode" <<'PYTHON'
+from pathlib import Path
+import sys
+expected = Path(sys.argv[1]).read_text().splitlines()
+actual = Path(sys.argv[2]).read_text().splitlines()
+mode = sys.argv[3]
+if len(actual) != len(set(actual)) or mode not in ('exact', 'resume'):
+    sys.exit('error: invalid remote inventory or validation mode')
+if (mode == 'exact' and actual != expected) or (mode == 'resume' and not set(actual) <= set(expected)):
+    sys.exit('error: remote draft asset inventory mismatch')
+PYTHON
+)
+
+# Bind operator work to the staged annotated object and peeled commit.
+require_published_anchor() {
+    local directory="$1" anchor tag object commit
+    tag="$(release_tag)"
+    anchor="$directory.anchor"
+    [[ -s "$anchor" && -f "$anchor" && ! -L "$anchor" ]] || {
+        echo 'error: staged anchor missing' >&2
+        return 1
+    }
+    [[ "$(awk -F= '$1=="tag" {print $2}' "$anchor")" == "$tag" ]] || {
+        echo 'error: staged tag mismatch' >&2
+        return 1
+    }
+    object="$(awk -F= '$1=="object" {print $2}' "$anchor")"
+    commit="$(awk -F= '$1=="commit" {print $2}' "$anchor")"
+    [[ "$object" =~ ^[0-9a-f]{40}$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+        echo 'error: malformed staged identity anchor' >&2
+        return 1
+    }
+    # The staged anchor is a working copy; the recorded ceremony anchor outside
+    # the checkout is the authority, and every staged field must equal it.
+    (
+        load_ceremony_anchor || exit 2
+        [[ "$object" == "$CROWPRIMS_EXPECTED_TAG_OBJECT" && "$commit" == "$CROWPRIMS_EXPECTED_COMMIT" ]] || {
+            echo 'error: staged anchor differs from the recorded ceremony anchor' >&2
+            exit 1
+        }
+    ) || return 1
+    release_declaration_at_commit "$commit" || return 1
+    CROWPRIMS_RELEASE_TAG="$tag" CROWPRIMS_EXPECTED_TAG_OBJECT="$object" CROWPRIMS_EXPECTED_COMMIT="$commit" \
+        "$(release_repo_root)/scripts/release-verify-published-tag.sh"
+}
+
+# The original approved ceremony identity is required across separate release steps.
+load_ceremony_anchor() {
+    local anchor="${CROWPRIMS_RELEASE_ANCHOR_FILE:-}" identity canonical repo_path
+    [[ "$anchor" == /* && -f "$anchor" && -s "$anchor" && ! -L "$anchor" ]] || {
+        echo 'error: approved external ceremony anchor required' >&2
+        return 1
+    }
+    canonical="$(cd "$(dirname "$anchor")" && pwd -P)/$(basename "$anchor")"
+    repo_path="$(release_repo_root)"
+    case "$canonical" in "$repo_path" | "$repo_path"/*)
+        echo 'error: ceremony anchor must be outside trusted checkout' >&2
+        return 1
+        ;;
+    esac
+    identity="$(
+        python3 - "$anchor" "$(release_tag)" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+entries = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    key, sep, value = line.partition('=')
+    if not sep or key in entries or key not in ('tag', 'object', 'commit', 'run', 'attempt'):
+        sys.exit('error: malformed ceremony anchor')
+    entries[key] = value
+if entries.get('tag') != sys.argv[2] or any(not re.fullmatch('[0-9a-f]{40}', entries.get(key, '')) for key in ('object', 'commit')):
+    sys.exit('error: ceremony tag/object/commit mismatch or missing')
+print(entries['object'], entries['commit'])
+PYTHON
+    )" || return 1
+    read -r CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT <<<"$identity"
+    export CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT
+}
