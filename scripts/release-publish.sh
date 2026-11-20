@@ -5,8 +5,9 @@
 #
 # Before publication the staged set is verified again, the pre-publication
 # record is written beside it (dist/release.record), and the remote draft is
-# re-read and compared with that record. Only then is the draft published, with
-# the declared intent: not a prerelease, marked latest.
+# re-read and compared with that record, and the draft's notes and prerelease
+# flag with the tagged release notes and the declared intent. Only then is the
+# draft published, with the declared intent: not a prerelease, marked latest.
 #
 # Outcome (exit status, also printed as "outcome=<name> cause=<cause>"):
 #   0      complete: published, immutable and verified
@@ -82,6 +83,7 @@ check 'staged signatures' "$root/scripts/verify-signatures.sh" "$directory"
 check 'tag identity' in_child require_published_anchor "$directory"
 check 'pre-publication record' in_child write_publication_record "$directory"
 check 'remote draft differs from the pre-publication record' in_child verify_remote_release_record "$directory"
+check 'draft notes or prerelease flag differ from the declared release' in_child verify_draft_metadata "$directory"
 # Immediately before the publication request, the tag and declaration again.
 check 'tag identity' in_child require_published_anchor "$directory"
 

@@ -399,6 +399,42 @@ if differ:
 PYTHON
 }
 
+# The draft's own metadata, immediately before publication: still a draft, not
+# a prerelease (the declared intent), and its notes equal to the release notes
+# in the anchored tagged commit (docs/releases/<tag>.md), up to line endings
+# and trailing newlines.
+verify_draft_metadata() (
+    local directory="$1" tag commit scratch
+    tag="$(release_tag)"
+    commit="$(awk -F= '$1=="commit" {print $2}' "$directory.anchor")"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+        echo 'error: staged anchor required to judge the draft notes' >&2
+        return 1
+    }
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/crowprims-draft.XXXXXX")"
+    trap 'rm -rf "$scratch"' EXIT
+    release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" >"$scratch/release.json"
+    [[ "$(jq -r '.draft' "$scratch/release.json")" == true ]] || {
+        echo "error: release $tag is not a draft" >&2
+        return 1
+    }
+    [[ "$(jq -r '.prerelease' "$scratch/release.json")" == false ]] || {
+        echo "error: draft $tag prerelease flag differs from the declared intent (false)" >&2
+        return 1
+    }
+    git -C "$(release_repo_root)" cat-file blob "$commit:docs/releases/$tag.md" >"$scratch/notes"
+    jq -j '.body // ""' "$scratch/release.json" >"$scratch/body"
+    python3 -I - "$scratch/notes" "$scratch/body" <<'PYTHON' || {
+import sys
+def norm(path):
+    return open(path, "rb").read().replace(b"\r\n", b"\n").rstrip(b"\n")
+sys.exit(0 if norm(sys.argv[1]) == norm(sys.argv[2]) else 1)
+PYTHON
+        echo "error: draft $tag notes differ from docs/releases/$tag.md in the tagged commit" >&2
+        return 1
+    }
+)
+
 # The remote draft, immediately before publication: still a draft for the
 # anchored commit, with exactly the recorded assets and bytes.
 verify_remote_release_record() (

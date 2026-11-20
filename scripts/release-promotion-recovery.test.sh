@@ -20,6 +20,9 @@ set -euo pipefail
 [[ "${MOVED:-0}" == 0 && "$CROWPRIMS_EXPECTED_COMMIT" == "$(git rev-parse refs/tags/v1.2.3^{})" ]]
 SH
 chmod +x "$fixture/scripts/"*.sh
+# The release notes the draft must carry, from the tagged commit.
+mkdir -p "$fixture/docs/releases"
+printf 'synthetic release-notes-v1.2.3.md\n' >"$fixture/docs/releases/v1.2.3.md"
 git -C "$fixture" add -A
 git -C "$fixture" commit -qm fixture
 git -C "$fixture" tag v1.2.3

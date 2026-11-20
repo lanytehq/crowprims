@@ -185,7 +185,9 @@ its tagged copy.
   writes the pre-publication record `dist/release.record` (tag object, commit,
   declaration blobs, every asset's size and SHA-256; installed with a
   no-clobber hard link and never replaced), compares
-  the remote draft's bytes with the record, publishes with
+  the remote draft's bytes with the record, requires the draft's notes to equal
+  `docs/releases/vX.Y.Z.md` in the tagged commit and its prerelease flag to be
+  false, publishes with
   `--draft=false --prerelease=false --latest`, and then reads the published
   release back (`scripts/release-verify-publication.sh`). Its exit status is
   the outcome:
@@ -194,7 +196,7 @@ its tagged copy.
   | --- | --- | --- |
   | 0 | complete | published, immutable and verified |
   | 3 | busy | another local release operation for this tag holds the lock; nothing was done |
-  | 10 | staged-unpublished | a check before publication failed; the draft was not changed |
+  | 10 | staged-unpublished | a check before publication failed (including draft notes or prerelease flag that differ from the declared release); the draft was not changed |
   | 11 | publication-failed | the release still reads as a draft |
   | 12 | publication-unknown | the release state could not be read |
   | 21 | published-verification-failed | the release is not immutable |

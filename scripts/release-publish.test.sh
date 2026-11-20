@@ -35,6 +35,9 @@ set -euo pipefail
 [[ "$CROWPRIMS_EXPECTED_COMMIT" == "$(git rev-parse 'refs/tags/v1.2.3^{}')" ]]
 SH
 chmod +x "$fixture/scripts/"*.sh
+# The release notes the draft must carry, from the tagged commit.
+mkdir -p "$fixture/docs/releases"
+printf 'synthetic release-notes-v1.2.3.md\n' >"$fixture/docs/releases/v1.2.3.md"
 git -C "$fixture" add -A
 git -C "$fixture" commit -qm fixture
 git -C "$fixture" tag v1.2.3
@@ -146,6 +149,17 @@ outcome 10 staged-unpublished 'pre-publication record' publish
 grep -q 'existing pre-publication record differs from the verified set' "$scratch/out"
 rm -rf "$scratch/local"
 mv "$scratch/local.saved" "$scratch/local"
+# The draft's own metadata: notes that differ from the tagged release notes,
+# or a prerelease flag, are refused before publication. Line endings and a
+# trailing newline are not differences.
+reset_remote
+outcome 10 staged-unpublished 'draft notes or prerelease flag differ' env DRAFT_BODY='other notes' ./scripts/release-publish.sh "$scratch/local"
+grep -q 'draft v1.2.3 notes differ from docs/releases/v1.2.3.md in the tagged commit' "$scratch/out"
+reset_remote
+outcome 10 staged-unpublished 'draft notes or prerelease flag differ' env DRAFT_PRERELEASE=true ./scripts/release-publish.sh "$scratch/local"
+grep -q 'draft v1.2.3 prerelease flag differs from the declared intent (false)' "$scratch/out"
+reset_remote
+outcome 0 complete 'outcome=complete' env DRAFT_BODY=$'synthetic release-notes-v1.2.3.md\r\n\n' ./scripts/release-publish.sh "$scratch/local"
 # The tag moved before publication.
 reset_remote
 outcome 10 staged-unpublished 'tag identity' env MOVED=1 ./scripts/release-publish.sh "$scratch/local"

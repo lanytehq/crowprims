@@ -133,7 +133,9 @@ fixture_messages() {
 #   API_DOWN=always  the release object cannot be read at all
 #   IMMUTABLE        true (default), false or absent
 #   AFTER_TARGET     target_commitish after publication
-#   PRERELEASE       false (default) or true
+#   PRERELEASE       false (default) or true, once published
+#   DRAFT_PRERELEASE false (default) or true, while a draft
+#   DRAFT_BODY       the draft notes (default: the uploaded release notes)
 #   LATEST           the latest release tag (default v1.2.3)
 #   ATTEST_FAIL=1    the release attestation check fails
 #   ASSET_ATTEST_FAIL=<name>  the asset attestation check fails for that asset
@@ -182,11 +184,15 @@ PY
 	draft=true
 	target="${BAD_TARGET:-$FIXTURE_COMMIT}"
 	if [[ "$published" == true ]]; then draft=false; target="${AFTER_TARGET:-$FIXTURE_COMMIT}"; fi
-	python3 - "$FIXTURE_REMOTE" "$target" "$draft" "${IMMUTABLE:-true}" "${PRERELEASE:-false}" <<'PY' | emit
-import json, pathlib, sys
+	prerelease="${PRERELEASE:-false}"
+	[[ "$published" == true ]] || prerelease="${DRAFT_PRERELEASE:-false}"
+	python3 - "$FIXTURE_REMOTE" "$target" "$draft" "${IMMUTABLE:-true}" "$prerelease" <<'PY' | emit
+import json, os, pathlib, sys
 remote, target, draft, immutable, prerelease = sys.argv[1:]
+notes = pathlib.Path(remote) / "release-notes-v1.2.3.md"
+body = os.environ.get("DRAFT_BODY", notes.read_text() if notes.is_file() else "")
 release = {"tag_name": "v1.2.3", "target_commitish": target, "draft": draft == "true",
-           "prerelease": prerelease == "true",
+           "prerelease": prerelease == "true", "body": body,
            "assets": [{"name": p.name} for p in sorted(pathlib.Path(remote).iterdir())]}
 if draft == "false" and immutable != "absent":
     release["immutable"] = immutable == "true"
