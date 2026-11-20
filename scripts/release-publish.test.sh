@@ -17,7 +17,7 @@ git -C "$fixture" config user.name fixture
 git -C "$fixture" config user.email fixture@example.invalid
 git -C "$fixture" config commit.gpgsign false
 mkdir -p "$fixture/scripts" "$fixture/config/release" "$scratch/local" "$scratch/remote" "$scratch/state" "$scratch/bin"
-cp "$fixture_root/scripts/"{release-common.sh,release-gh.sh,release-publish.sh,release-verify-publication.sh,validate-release-assets.sh,verify-checksums.sh} "$fixture/scripts/"
+cp "$fixture_root/scripts/"{release-common.sh,release-gh.sh,release-publish.sh,release-verify-publication.sh,validate-release-assets.sh,verify-checksums.sh,release-create-draft.sh,upload-release-assets.sh} "$fixture/scripts/"
 cp "$fixture_root/config/release/binary-platforms.txt" "$fixture/config/release/"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/verify-staged-public.sh"
 # Signatures verify locally; SIG_FAIL_PUBLISHED=1 fails them on the downloaded set.
@@ -247,21 +247,35 @@ if find "$scratch" -maxdepth 1 -name 'local.record.*' | grep -q .; then
 	exit 1
 fi
 mv "$scratch/record.saved" "$scratch/local.record"
-# One local release operation per tag: a held lock refuses the run before any
+# One local release operation per tag, wherever it stages: the lock lives in
+# the clone's common git directory, keyed by repository and tag. A lock taken
+# for another staging parent, or from another worktree of the clone, refuses
+# publication, draft creation and upload alike with exit 3 (busy) before any
 # request, and a finished run leaves no lock behind.
+lock="$(git -C "$fixture" rev-parse --path-format=absolute --git-common-dir)/crowprims-release-locks/lanytehq-crowprims-v1.2.3"
+take_lock() { (cd "$1" && bash -c 'set -euo pipefail; source scripts/release-common.sh; release_lock; [[ "$RELEASE_LOCK" == "$2" ]]' _ "$2" "$lock"); }
+all_busy() {
+	reset_remote
+	outcome 3 busy 'holds the lock' publish
+	outcome 3 busy 'holds the lock' ./scripts/release-create-draft.sh v1.2.3 "$scratch/other-parent/release"
+	outcome 3 busy 'holds the lock' ./scripts/upload-release-assets.sh v1.2.3 "$scratch/third/release"
+	if grep -qE '^(release (edit|create|upload)|api )' "$scratch/calls"; then
+		echo 'error: a release request was sent while another operation held the lock' >&2
+		exit 1
+	fi
+	[[ -d "$lock" ]] || { echo 'error: another operation lock was removed' >&2; exit 1; }
+	rm -r "$lock"
+}
+take_lock "$fixture" "$scratch/elsewhere/release"
+grep -q "pid=" "$lock/owner"
+all_busy
+git -C "$fixture" worktree add -q --detach "$scratch/worktree" HEAD
+take_lock "$scratch/worktree" "$scratch/worktree/dist/release"
+all_busy
+git -C "$fixture" worktree remove --force "$scratch/worktree"
 reset_remote
-mkdir "$scratch/.crowprims-release-v1.2.3.lock"
-printf 'pid=1 host=elsewhere\n' >"$scratch/.crowprims-release-v1.2.3.lock/owner"
-outcome 3 busy 'holds the lock' publish
-grep -q 'pid=1 host=elsewhere' "$scratch/out"
-if grep -q '^release edit' "$scratch/calls"; then
-	echo 'error: publication was requested while another operation held the lock' >&2
-	exit 1
-fi
-[[ -d "$scratch/.crowprims-release-v1.2.3.lock" ]] || { echo 'error: another operation lock was removed' >&2; exit 1; }
-rm -r "$scratch/.crowprims-release-v1.2.3.lock"
 outcome 0 complete 'outcome=complete' publish
-[[ ! -e "$scratch/.crowprims-release-v1.2.3.lock" ]] || { echo 'error: the release lock was left behind' >&2; exit 1; }
+[[ ! -e "$lock" ]] || { echo 'error: the release lock was left behind' >&2; exit 1; }
 
 # Nothing is judged without the record for this tag.
 mv "$scratch/local.record" "$scratch/record.saved"

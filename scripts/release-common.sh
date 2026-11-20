@@ -277,25 +277,47 @@ PYTHON
     export CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT
 }
 
-# release_lock <directory>: serialize the local release operations for one
-# tag (draft creation, upload, publication) with a lock directory beside the
-# staged directory. It is held until release_unlock, which the caller runs on
-# exit. A lock left behind by a crashed run names its owner and is removed by
-# hand only after confirming no other operation runs. The lock is local: two
-# hosts publishing one tag must coordinate outside this tooling (one publisher
-# per tag).
-release_lock() {
-    local directory="$1" tag parent lock
+# release_lock: serialize the local release operations for one tag (draft
+# creation, upload, publication). The lock is a directory in the clone's common
+# git directory, keyed by repository and tag and independent of any staging
+# path, so every worktree of the clone and every staging directory contend for
+# the same lock. It is held until release_unlock, which the caller runs on exit.
+# A lock left behind by a crashed run names its owner and is removed by hand
+# only after confirming no other operation runs. The lock is local: hosts (or
+# separate clones) publishing one tag must coordinate outside this tooling
+# (one publisher per tag).
+release_lock_path() {
+    local tag common
     tag="$(release_tag)" || return 1
-    parent="$(dirname "$directory")"
-    mkdir -p "$parent"
-    lock="$parent/.crowprims-release-$tag.lock"
+    common="$(git -C "$(release_repo_root)" rev-parse --path-format=absolute --git-common-dir)" || {
+        echo 'error: the release lock needs the repository git directory' >&2
+        return 1
+    }
+    printf '%s/crowprims-release-locks/%s-%s\n' "$common" "${CROWPRIMS_REPOSITORY//\//-}" "$tag"
+}
+
+release_lock() {
+    local tag lock
+    tag="$(release_tag)" || return 1
+    lock="$(release_lock_path)" || return 1
+    mkdir -p "$(dirname "$lock")"
     if ! mkdir -m 700 "$lock" 2>/dev/null; then
         echo "error: another release operation for $tag holds $lock ($(cat "$lock/owner" 2>/dev/null || echo 'owner unknown')); one publisher per tag" >&2
         return 1
     fi
     printf 'pid=%s host=%s\n' "$$" "$(hostname 2>/dev/null || echo unknown)" >"$lock/owner"
     RELEASE_LOCK="$lock"
+}
+
+# release_lock_or_busy: take the lock or end the calling script with the busy
+# outcome (exit 3), the same for every entry point that changes the release.
+release_lock_or_busy() {
+    local tag
+    tag="$(release_tag)" || exit 2
+    release_lock || {
+        echo "outcome=busy cause=another release operation for $tag holds the lock" >&2
+        exit 3
+    }
 }
 
 release_unlock() {

@@ -81,9 +81,10 @@ minisign chains; it does not replace them.
 
 The pre-publication record is installed atomically and never replaced, and
 draft creation, upload and publication for one tag are serialized by a local
-lock. That lock covers one checkout on one host only: there is one publisher
-per tag, and maintainers on different hosts coordinate outside this tooling
-before any of them stages, uploads or publishes it.
+lock in the clone's common git directory, shared by every worktree and
+staging directory of that clone. It does not reach another clone or host:
+there is one publisher per tag, and maintainers on different hosts coordinate
+outside this tooling before any of them stages, uploads or publishes it.
 
 Nothing is published to a package registry. Consumers pin a release tag from
 git.

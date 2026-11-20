@@ -33,10 +33,7 @@ directory="${1:-dist/release}"
 tag="$(release_tag)"
 
 # One local release operation per tag at a time; the lock is released on exit.
-release_lock "$directory" || {
-	echo "outcome=busy cause=another release operation for $tag holds the lock" >&2
-	exit 3
-}
+release_lock_or_busy
 trap release_unlock EXIT
 
 staged() {

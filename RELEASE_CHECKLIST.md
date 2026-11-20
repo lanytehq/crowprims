@@ -154,11 +154,13 @@ commit. To change one:
   Protection (`make release-github-preflight`).
 
 One publisher per tag. Draft creation, upload and publication take a local
-lock (`dist/.crowprims-release-vX.Y.Z.lock`) for the tag and release it on
-exit, so two runs in one checkout cannot interleave; the lock cannot see
-another host. A maintainer who publishes from a different machine must agree
-with any other publisher, outside this tooling, that only one of them works on
-the tag. A lock left by a crashed run names its process and host; remove it
+lock for the tag and release it on exit. The lock lives in the clone's common
+git directory (`crowprims-release-locks/lanytehq-crowprims-vX.Y.Z`), so runs
+from any staging directory and any worktree of one clone cannot interleave; a
+run that finds it held exits 3 (`busy`) and changes nothing. The lock cannot
+see another clone or another host. A maintainer who publishes from a
+different machine or clone must agree with any other publisher, outside this
+tooling, that only one of them works on the tag. A lock left by a crashed run names its process and host; remove it
 only after confirming nothing else is running.
 
 Run from the trusted operator checkout of the tagged commit; release steps
@@ -198,7 +200,7 @@ its tagged copy.
   | --- | --- | --- |
   | 0 | complete | published, immutable and verified |
   | 2 | (none) | nothing judged (no tag or no valid record); no outcome line |
-  | 3 | busy | another local release operation for this tag holds the lock; nothing was done |
+  | 3 | busy | another release operation for this tag in this clone holds the lock; nothing was done (also from `release-create-draft.sh` and `upload-release-assets.sh`) |
   | 10 | staged-unpublished | a check before publication failed (including draft notes or prerelease flag that differ from the declared release); the draft was not changed |
   | 11 | publication-failed | the release still reads as a draft |
   | 12 | publication-unknown | the release state could not be read |
