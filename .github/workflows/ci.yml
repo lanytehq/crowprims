@@ -37,7 +37,7 @@ jobs:
     name: format
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.10
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.16
       options: --user root
     steps:
       - name: Checkout
