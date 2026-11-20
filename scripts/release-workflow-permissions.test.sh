@@ -88,6 +88,24 @@ sed_in_place 's/^    timeout-minutes: 15$/    timeout-minutes: 15\n    permissio
 pin_with
 refused 'grants more than read' check
 git -C "$repo" checkout -q -- .
+# Every container image in every workflow is pinned by digest: a job
+# container, a service and a docker:// step, each refused by tag alone.
+sed_in_place 's/goneat-tools-runner-glibc:v0.5.16@sha256:[0-9a-f]*$/goneat-tools-runner-glibc:v0.5.16/' "$repo/.github/workflows/ci.yml"
+pin_with
+refused 'ci.yml: job format uses a container image not pinned by @sha256 digest' check
+git -C "$repo" checkout -q -- .
+sed_in_place 's#ghcr.io/fulmenhq/sbom-tools@sha256:[0-9a-f]*$#ghcr.io/fulmenhq/sbom-tools:latest#' "$repo/.github/workflows/release.yml"
+pin_with
+refused 'release.yml: job sbom uses a container image not pinned by @sha256 digest' check
+git -C "$repo" checkout -q -- .
+sed_in_place 's/^      - name: actionlint$/      - uses: docker:\/\/alpine:3.20\n      - name: actionlint/' "$repo/.github/workflows/ci.yml"
+pin_with
+refused "ci.yml: job format uses a container image not pinned by @sha256 digest: 'alpine:3.20'" check
+git -C "$repo" checkout -q -- .
+sed_in_place 's/^      options: --user root$/      options: --user root\n    services:\n      cache:\n        image: redis:7/' "$repo/.github/workflows/ci.yml"
+pin_with
+refused "ci.yml: job format uses a container image not pinned by @sha256 digest: 'redis:7'" check
+git -C "$repo" checkout -q -- .
 # No workflow may grant id-token: write, even behind an environment.
 sed_in_place 's/^    timeout-minutes: 15$/    timeout-minutes: 15\n    environment: release\n    permissions:\n      contents: read\n      id-token: write/' "$repo/.github/workflows/release.yml"
 pin_with

@@ -72,7 +72,9 @@ uses them. Until they are committed, `make release-validate-pin`,
 
 Every file under `.github/workflows/` and `.github/actions/` is pinned by
 digest in `config/release/release-workflow.sha256`; every workflow must declare
-top-level `permissions: contents: read`, and no job may grant more. (Any
+top-level `permissions: contents: read`, no job may grant more, and every
+container image (job container, service or `docker://` step) must be pinned by
+an `@sha256:` digest. (Any
 workflow can be edited into one that runs on a tag, so all of them are
 pinned.) `release.yml` is further held to a reviewed profile by
 `scripts/release-workflow-permissions.py`, including a build matrix equal to

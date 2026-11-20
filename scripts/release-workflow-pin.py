@@ -7,7 +7,9 @@ config/release/release-workflow.sha256 lists every file under
 actions, so editing one changes what the workflow does). Triggers are not classified: any workflow
 can be changed into one that runs on a tag, so all of them are pinned. Every
 workflow must also declare top-level `permissions: contents: read` and grant
-nothing wider in any job. A changed or unlisted workflow, a listed workflow
+nothing wider in any job, and every container image a workflow names (a job
+container, a service, or a docker:// step) must be pinned by an @sha256:
+digest. A changed or unlisted workflow, a listed workflow
 that is missing, or an edited pin fails; changing a workflow and its pin
 together is a reviewed trust-file change.
 
@@ -57,6 +59,30 @@ def read_only(path, data):
             str(value).strip().lower() not in ("read", "none") for value in permissions.values()
         ):
             fail(f"{path}: job {name} grants more than read")
+    pinned_images(path, data)
+
+
+DIGEST_PINNED = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+
+
+def pinned_images(path, data):
+    """Every container image is pinned by digest: a tag alone can move."""
+    for name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        images = []
+        container = job.get("container")
+        if container is not None:
+            images.append(container.get("image") if isinstance(container, dict) else container)
+        for service in (job.get("services") or {}).values():
+            images.append(service.get("image") if isinstance(service, dict) else service)
+        for step in job.get("steps") or []:
+            uses = step.get("uses") if isinstance(step, dict) else None
+            if isinstance(uses, str) and uses.startswith("docker://"):
+                images.append(uses[len("docker://"):])
+        for image in images:
+            if not isinstance(image, str) or not DIGEST_PINNED.fullmatch(image):
+                fail(f"{path}: job {name} uses a container image not pinned by @sha256 digest: {image!r}")
 
 
 def read_pin(text):

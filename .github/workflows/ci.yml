@@ -42,7 +42,7 @@ jobs:
     name: format
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.16
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.16@sha256:9bd9e41febba7c68ec0e1879fe92afb270a6779e29ea4fdee10fbd24c09e8a10
       options: --user root
     steps:
       - name: Checkout
@@ -50,8 +50,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # No cargo/rustc in this image: formatting is checked by `fast`
-      # with the rustfmt component. This job is actionlint only.
+      # The image ships cargo and rustc, but formatting is checked by `fast`
+      # on the pinned toolchain. This job runs actionlint only.
       - name: actionlint
         run: actionlint -color
 
