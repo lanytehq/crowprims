@@ -199,6 +199,37 @@ grep -qx 'code=21' "$evidence/outcome.txt"
 jq -e '.immutable == false' "$evidence/release.json" >/dev/null
 cmp -s "$evidence/pre-publication.record" "$scratch/local.record"
 rm -rf "$scratch/evidence"
+# Keeping evidence is best-effort: when it fails, in part or entirely, the
+# original outcome, its cause and its exit code are still reported.
+real_cp="$(command -v cp)"
+mkdir -p "$scratch/cp-bin"
+cat >"$scratch/cp-bin/cp" <<SH
+#!/usr/bin/env bash
+for target in "\$@"; do :; done
+[[ "\$target" != */pre-publication.record ]] || exit 1
+exec "$real_cp" "\$@"
+SH
+chmod +x "$scratch/cp-bin/cp"
+reset_remote
+outcome 21 published-verification-failed 'is not immutable' env PATH="$scratch/cp-bin:$PATH" IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
+grep -q '^warning: the diagnostics were kept only in part$' "$scratch/out"
+evidence="$(sed -n 's/^evidence: \(.*\) (partial)$/\1/p' "$scratch/out")"
+[[ -n "$evidence" && -f "$evidence/outcome.txt" && ! -e "$evidence/pre-publication.record" ]] || {
+	echo 'error: the partial evidence was not named' >&2
+	cat "$scratch/out" >&2
+	exit 1
+}
+grep -qx 'code=21' "$evidence/outcome.txt"
+rm -rf "$scratch/evidence"
+printf 'not a directory\n' >"$scratch/evidence"
+reset_remote
+outcome 21 published-verification-failed 'is not immutable' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
+grep -q "^warning: the diagnostics could not be kept under $scratch/evidence$" "$scratch/out"
+if grep -q '^evidence: ' "$scratch/out"; then
+	echo 'error: an evidence location was named although none was kept' >&2
+	exit 1
+fi
+rm -f "$scratch/evidence"
 reset_remote
 outcome 21 published-verification-failed 'is not immutable (immutable=false)' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
 reset_remote

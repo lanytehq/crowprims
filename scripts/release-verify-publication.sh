@@ -38,22 +38,28 @@ tag="$(release_tag)" || exit 2
 # under the staged directory's parent (dist/evidence/ by default, never
 # uploaded), with the record and the outcome, and its location is printed.
 keep_evidence() {
-	local code="$1" name="$2" cause="$3" evidence_root evidence
+	local code="$1" name="$2" cause="$3" evidence_root evidence complete=1
 	evidence_root="$(dirname "$directory")/evidence"
 	evidence="$evidence_root/$tag-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-	if ! mkdir -p "$evidence_root" || ! mkdir -m 700 "$evidence"; then
+	if ! mkdir -p "$evidence_root" 2>/dev/null || ! mkdir -m 700 "$evidence" 2>/dev/null; then
 		echo "warning: the diagnostics could not be kept under $evidence_root" >&2
 		return 0
 	fi
-	cp -R "$scratch/." "$evidence/" || echo "warning: some diagnostics could not be copied to $evidence" >&2
-	cp "$record" "$evidence/pre-publication.record"
-	printf 'outcome=%s\ncode=%s\ncause=%s\n' "$name" "$code" "$cause" >"$evidence/outcome.txt"
-	echo "evidence: $evidence" >&2
+	cp -R "$scratch/." "$evidence/" 2>/dev/null || complete=0
+	cp "$record" "$evidence/pre-publication.record" 2>/dev/null || complete=0
+	{ printf 'outcome=%s\ncode=%s\ncause=%s\n' "$name" "$code" "$cause" >"$evidence/outcome.txt"; } 2>/dev/null || complete=0
+	if ((complete)); then
+		echo "evidence: $evidence" >&2
+	else
+		echo "warning: the diagnostics were kept only in part" >&2
+		echo "evidence: $evidence (partial)" >&2
+	fi
 }
 
 outcome() {
 	local code="$1" name="$2" cause="$3"
-	keep_evidence "$code" "$name" "$cause"
+	# Best-effort: a failure to keep evidence never replaces the outcome.
+	keep_evidence "$code" "$name" "$cause" || true
 	echo "error: $cause" >&2
 	echo "outcome=$name cause=$cause" >&2
 	exit "$code"
