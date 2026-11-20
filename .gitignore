@@ -1,0 +1,12 @@
+/target
+/sbom/
+/dist/
+/.plans/
+AGENTS.local.md
+/.env
+/.env.*
+.env*.local
+.scratch/
+tmp/
+.DS_Store
+__pycache__/

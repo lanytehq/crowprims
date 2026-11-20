@@ -1,0 +1,637 @@
+{
+  "packet_id": "crowprims/controllers/v0/packet-v1",
+  "contract_version": "controllers/v0",
+  "semantic_layer": {
+    "id": "controllers/v0-semantics",
+    "version": "0.1.0"
+  },
+  "crucible_vocabulary_pin": {
+    "repo": "3leaps/crucible",
+    "release": "v0.2.7",
+    "peeled_commit": "0e3434743f4139ba8ec821552f86d8f9c996f207"
+  },
+  "normative_docs": [
+    {
+      "path": "crates/crowprims-controllers/docs/README.md",
+      "bytes": 1347,
+      "sha256": "c2e8f726c144ea9aed81c6611fe783d1dc4fd3244957b4dd2aa09f24e4aebc26"
+    },
+    {
+      "path": "crates/crowprims-controllers/docs/contract-v0.md",
+      "bytes": 12026,
+      "sha256": "296bb8e2ae37c924156577743a3721657368abfbe2a841151f235719ad5911fc"
+    },
+    {
+      "path": "crates/crowprims-controllers/docs/driver-seam.md",
+      "bytes": 1576,
+      "sha256": "761bb5abe43cb5785d1b959d6e4572c6f44d94b6e1d8237f3bc1f3df6f4896fe"
+    },
+    {
+      "path": "crates/crowprims-controllers/docs/semantic-validation.md",
+      "bytes": 7640,
+      "sha256": "f358136834428d422ebe3be2f1f795ae5f7bb3a2a0b29b4839ffd0c1612c1223"
+    }
+  ],
+  "files": [
+    {
+      "path": "attachment-handle.schema.json",
+      "bytes": 4661,
+      "sha256": "39e78f418babde7d55c9998069b57efab40b8a6caba29499630e4c8ccef0ace3"
+    },
+    {
+      "path": "callback-answer.schema.json",
+      "bytes": 5867,
+      "sha256": "fbfd14b92eb483458ffb110e5ad5779743ac67782cd938ff8501805e72e767d5"
+    },
+    {
+      "path": "callback-request.schema.json",
+      "bytes": 2723,
+      "sha256": "62f205061a4d873a226f4e06c35548ca7e91053438784f765076af25ed4eea0e"
+    },
+    {
+      "path": "capability-report.schema.json",
+      "bytes": 5899,
+      "sha256": "cb63fef9daf3ba68c81d2cd8096e5b3613c75cfab105b48e62ddca675bc4e070"
+    },
+    {
+      "path": "evidence-export.schema.json",
+      "bytes": 7152,
+      "sha256": "3f7effa74e6cdf9e2e79858735ddeeb8ac559be4c050e2d1d6f873e10cc8c541"
+    },
+    {
+      "path": "fixtures/attachment-handle/conforming/codex-live-uds-websocket.json",
+      "bytes": 664,
+      "sha256": "fb3b747628b23f9a3354e77027e4ae65594b746b4199149370e4bde394d220fe"
+    },
+    {
+      "path": "fixtures/attachment-handle/conforming/codex-owned-stdio.json",
+      "bytes": 656,
+      "sha256": "3a354b5971c1aa0ac25082ba4e326ed9cc5b6c62a7da0c04b430b217ab7fd32e"
+    },
+    {
+      "path": "fixtures/attachment-handle/negative/discovery-field-injected.json",
+      "bytes": 682,
+      "sha256": "d8e031908cad740b95b93458d59f2c720f004f423a256801b9f45d7b9b6bd86e"
+    },
+    {
+      "path": "fixtures/attachment-handle/negative/expected.json",
+      "bytes": 436,
+      "sha256": "660d9da0d95193f4578db8bd2f7ebe584cb3bda9102f15a0e1e7301e18d858f8"
+    },
+    {
+      "path": "fixtures/attachment-handle/negative/interactive-ui-surface-rejected.json",
+      "bytes": 659,
+      "sha256": "bf92b24649ac593087cf436118cb81f929e0429cc3125e9e00b278356d5ae957"
+    },
+    {
+      "path": "fixtures/attachment-handle/negative/live-uds-claims-exclusive-writer.json",
+      "bytes": 663,
+      "sha256": "4d3f76806e0d898a62613cae2aea94f7d3539f4f7afc9e02526c236a3f417e59"
+    },
+    {
+      "path": "fixtures/attachment-handle/negative/raw-credential-rejected.json",
+      "bytes": 646,
+      "sha256": "83929970ff374573c37e408263a2abd86d66e860dcf180b25fca3f4fa6e15268"
+    },
+    {
+      "path": "fixtures/callback-answer/conforming/absent-handler-confirmed-denial.json",
+      "bytes": 602,
+      "sha256": "ef9ce0c55c1a673db99eff0964eb600244b471a2f5fb874a5e6515133b09a3ce"
+    },
+    {
+      "path": "fixtures/callback-answer/conforming/absent-handler-lost-ack-unknown.json",
+      "bytes": 609,
+      "sha256": "3b8083d4d27439a5d6a76eb97a7b92d24202e653230a196f7efda564d3383440"
+    },
+    {
+      "path": "fixtures/callback-answer/conforming/host-approved-in-time.json",
+      "bytes": 530,
+      "sha256": "af8621bd857e915949ce4364b26c7c5f8421aa995f4254ed9d44ca983443abb5"
+    },
+    {
+      "path": "fixtures/callback-answer/conforming/late-answer-rejected-no-io.json",
+      "bytes": 555,
+      "sha256": "9afc2a26b702f4505cfb2ed5b4a85c60b2ab6eb7a9a67fae2a251437cc0fd3ae"
+    },
+    {
+      "path": "fixtures/callback-answer/negative/approved-with-deny-grant.json",
+      "bytes": 527,
+      "sha256": "7c20bcf703214753f2cdb07d298b26d0a7afc4f504f36679895d8e46ed0fc5d9"
+    },
+    {
+      "path": "fixtures/callback-answer/negative/excess-fractional-timestamp-rejected.json",
+      "bytes": 541,
+      "sha256": "10ffcf89be3cb8fe6fb202cd9083a1f29ad77eaef9b994c22cb0a328e6cf0e24"
+    },
+    {
+      "path": "fixtures/callback-answer/negative/expected.json",
+      "bytes": 433,
+      "sha256": "2354d990971d6c4d6917b0e704a3fa2d7cc824032c46bf7eed422ef83143ab25"
+    },
+    {
+      "path": "fixtures/callback-answer/negative/late-answer-performed-native-io.json",
+      "bytes": 554,
+      "sha256": "ec88f1f7518d1da555635982a791432d1d2f01937d464957e766378fc27d781c"
+    },
+    {
+      "path": "fixtures/callback-answer/negative/lost-refusal-ack-claims-confirmed-denial.json",
+      "bytes": 618,
+      "sha256": "591a8aee87d54775653f0f3f972b1ba358aa545db2c91c7d4ec1f2c4e2f5d097"
+    },
+    {
+      "path": "fixtures/callback-request/conforming/acp-absent-handler-request.json",
+      "bytes": 555,
+      "sha256": "eaf940b5ca5747f3a743a8fe81698ecd01a81875c1f63d3a5ccb902844bea897"
+    },
+    {
+      "path": "fixtures/callback-request/conforming/acp-command-approval-request.json",
+      "bytes": 555,
+      "sha256": "1789813261d4aec64a1ba7b10dc57d1f91ff7b8c828086fe6ef72abfa18d1fb4"
+    },
+    {
+      "path": "fixtures/callback-request/negative/expected.json",
+      "bytes": 317,
+      "sha256": "67c6b56ebccff4b642eafe8055ab4757aabf72c5a964f6928b1301953af586a9"
+    },
+    {
+      "path": "fixtures/callback-request/negative/forbidden-refusal-method-rejected.json",
+      "bytes": 534,
+      "sha256": "2d751aae78977a53daa488fda381916319db2c252ece5bd7b52133853303dae0"
+    },
+    {
+      "path": "fixtures/callback-request/negative/missing-deadline.json",
+      "bytes": 514,
+      "sha256": "f5f002afc99d66a084c158f0c8deaa70c617544a183d136cabbabbb3057f288e"
+    },
+    {
+      "path": "fixtures/callback-request/negative/zero-attachment-generation.json",
+      "bytes": 555,
+      "sha256": "59a0aa54df9a8fc68d6312f49bd0e75ee9cb07b42799657d1b7c662082a311ee"
+    },
+    {
+      "path": "fixtures/capability-report/conforming/codex-0163-stdio.json",
+      "bytes": 1839,
+      "sha256": "8f3ed5d4796482d93376ea0fc101de51ca7f67182b24c1017ef426e16e1dfa73"
+    },
+    {
+      "path": "fixtures/capability-report/conforming/codex-0166-uds-experimental.json",
+      "bytes": 1892,
+      "sha256": "cf7adc4b994366ac0980b2ba563932558899cc593489fbeefc619abfeac5b08d"
+    },
+    {
+      "path": "fixtures/capability-report/negative/compound-forbidden-method-rejected.json",
+      "bytes": 1852,
+      "sha256": "ef57737e601e5e31e4bf9557c31cb93116b040ca81401bb1a7432f9e02433cbe"
+    },
+    {
+      "path": "fixtures/capability-report/negative/expected.json",
+      "bytes": 528,
+      "sha256": "f205e7d1685d71fadab7798a8434d322f80956915607d2e0fafba3a362169db2"
+    },
+    {
+      "path": "fixtures/capability-report/negative/exposes-class1-lifecycle.json",
+      "bytes": 1839,
+      "sha256": "7d73cf6825814581102d4a1549bfc1d98504fd6a834146dbe1892b87a4a7c0e6"
+    },
+    {
+      "path": "fixtures/capability-report/negative/interactive-ui-capability-rejected.json",
+      "bytes": 1842,
+      "sha256": "5f7a18a72b6ac96c17f7f8d2761c28ddde89d87db2bc1932ae9772d34540f7fd"
+    },
+    {
+      "path": "fixtures/capability-report/negative/live-seat-supports-start-turn.json",
+      "bytes": 1892,
+      "sha256": "1e8407dbfe6d706e5762ba0eabd8f6c38da0e36654353daab418acb3f9a84b40"
+    },
+    {
+      "path": "fixtures/capability-report/negative/ranked-confidence-rejected.json",
+      "bytes": 1839,
+      "sha256": "821f8edf6c27a69cfeba9083f667b44b42709472974625b73fb0760dbd1bf468"
+    },
+    {
+      "path": "fixtures/evidence-export/conforming/codex-stdio-turn-complete.json",
+      "bytes": 1458,
+      "sha256": "b6dbb03ea72599a325b5727b0e66a713f09e78ba69bd7d272e05cae0c626d598"
+    },
+    {
+      "path": "fixtures/evidence-export/conforming/grok-acp-late-callback.json",
+      "bytes": 1658,
+      "sha256": "2b6b34146e18670d6480e21d3af2b27f9134074a6bd2834be7cd6ed313e8608c"
+    },
+    {
+      "path": "fixtures/evidence-export/negative/credentials-retained-true.json",
+      "bytes": 1457,
+      "sha256": "a98765d7de7833143281d1e589877ee03129e41c82fe70bbdda09e4c1bc92cc9"
+    },
+    {
+      "path": "fixtures/evidence-export/negative/expected.json",
+      "bytes": 206,
+      "sha256": "3bdb45d77fd447604d2f023859c001b1d129be93bda1595c803b350f1bc0dc20"
+    },
+    {
+      "path": "fixtures/evidence-export/negative/non-fixture-scenario-id.json",
+      "bytes": 1451,
+      "sha256": "5f689895f7920ec7cab5deb79dad6ac1d6a43ad105e3a1e38e12ab4883e3aed5"
+    },
+    {
+      "path": "fixtures/observation-record/conforming/codex-session-unattributed.json",
+      "bytes": 694,
+      "sha256": "14316118da02c7abf1a96f7efcd960096f6515c6eb762ec37dfc0ac618d8352c"
+    },
+    {
+      "path": "fixtures/observation-record/conforming/codex-turn-started-attributed.json",
+      "bytes": 647,
+      "sha256": "08cfbabc9bd056b6073597c5e16428b2f6dbbb909857981df295b41f2a573953"
+    },
+    {
+      "path": "fixtures/observation-record/negative/expected.json",
+      "bytes": 221,
+      "sha256": "13e7e4ed8efadf30096c91cda645479baba5746c2011e4b64676198169839ebf"
+    },
+    {
+      "path": "fixtures/observation-record/negative/transcript-excerpt-injected.json",
+      "bytes": 694,
+      "sha256": "854eb28e9af0e7396d4094b06ab16e7fc7ef26a557cf83f1773f70be6a9977a5"
+    },
+    {
+      "path": "fixtures/observation-record/negative/unattributed-claims-new-turn.json",
+      "bytes": 693,
+      "sha256": "5eb53c69b012a3fb681ac7f9b1a9f7ff47eebcdeaef06ab6701b0e9854065355"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/accepted-reconcile-snapshot.json",
+      "bytes": 734,
+      "sha256": "baf22273145b0461ca8104a0341c40f2ba57f5576b40f526a723d95c59b672f5"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/accepted-turn-start.json",
+      "bytes": 597,
+      "sha256": "6ced2583ebb2f98ebe80bfedd0b3b716a87c66aa6a679b6733703ce8dfc739af"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/not-sent-target-not-idle.json",
+      "bytes": 425,
+      "sha256": "23c79c074808fa73149df0a423349fe5ee08520e22d620b14560039a5345c18f"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/not-sent-unreconciled-prior-unknown.json",
+      "bytes": 433,
+      "sha256": "98bd4c37d96e3eacf6ec0150936d7a416b873c6bb39d6a43fa44ef7720a78309"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/unknown-disconnect-after-send.json",
+      "bytes": 621,
+      "sha256": "98a8e6289267b053addcab7c8c4091fa6a850933cc242e519763c6b4933f66e0"
+    },
+    {
+      "path": "fixtures/operation-outcome/conforming/unknown-unreconciled-in-progress.json",
+      "bytes": 442,
+      "sha256": "c8dc3afa84605c07909a92ca3e1d53cf6b5c3ffb903abe35ffbef728830ae00c"
+    },
+    {
+      "path": "fixtures/operation-outcome/negative/expected.json",
+      "bytes": 453,
+      "sha256": "cbae63739a8edabf2224bb40279408562a5a3056e9a6c22ee3356a14fe2cf130"
+    },
+    {
+      "path": "fixtures/operation-outcome/negative/not-sent-with-native-io.json",
+      "bytes": 424,
+      "sha256": "90f63e79b8ce956bc0acabd9ce82f8057127b19e1479ddae07266da2eb6352be"
+    },
+    {
+      "path": "fixtures/operation-outcome/negative/unknown-io-without-correlation.json",
+      "bytes": 423,
+      "sha256": "3ab7fc815bcaf9296edc74fd6efe92dfc001aa7e7eb1432b299ea44b461c9735"
+    },
+    {
+      "path": "fixtures/operation-outcome/negative/unknown-triggers-blind-retry.json",
+      "bytes": 620,
+      "sha256": "ba656e6584d2cd124199af90ee8bb72d251fc2e879add996a6509aeaa91360da"
+    },
+    {
+      "path": "fixtures/operation-outcome/negative/unreconciled-in-progress-performed-io.json",
+      "bytes": 441,
+      "sha256": "94e8c50d1fdd8320c8d8ab403be0ed5f2e6e72ac4041b01f2b714219521b88ac"
+    },
+    {
+      "path": "fixtures/operation-request/conforming/interrupt-active-turn.json",
+      "bytes": 883,
+      "sha256": "e2849a352923a944aa77dfbc39da4a84f2b6160ab73eac792f288e087bfe16f8"
+    },
+    {
+      "path": "fixtures/operation-request/conforming/queue-turn-wake.json",
+      "bytes": 874,
+      "sha256": "fcd2c3a5fac42228946d363b6cdfcdd5db6d6eaab5b0415a1a7aa4a90cb2de03"
+    },
+    {
+      "path": "fixtures/operation-request/conforming/reconcile-target-state.json",
+      "bytes": 423,
+      "sha256": "317d299da8954b40ac502e90c89cffe066a4da70d8a5c4e823e74c29883cf794"
+    },
+    {
+      "path": "fixtures/operation-request/conforming/rejoin-owned-attachment.json",
+      "bytes": 727,
+      "sha256": "be868f6f501ea742048f78ae022737ddf8edb12d159bc709d7b68a602f91c298"
+    },
+    {
+      "path": "fixtures/operation-request/conforming/start-turn-idle.json",
+      "bytes": 869,
+      "sha256": "411d6da9452dc34fe9dfd3a5a5312431016789b85c5f6f04e717c25a2318a767"
+    },
+    {
+      "path": "fixtures/operation-request/negative/expected.json",
+      "bytes": 502,
+      "sha256": "57f13429ff29f6cfb8034f320af7d369d16da8147478ccae314707f36d5e1c85"
+    },
+    {
+      "path": "fixtures/operation-request/negative/sender-model-override-rejected.json",
+      "bytes": 905,
+      "sha256": "340017b936ae8e4e43bf077a3297c5326b6552287e55351c6aef528c813f58c3"
+    },
+    {
+      "path": "fixtures/operation-request/negative/start-turn-without-idle-requirement.json",
+      "bytes": 870,
+      "sha256": "5ddcfc0dcfd9437af11c6870092e8d2aec2ccaeb812a3ebdcacc77bfc9ea32dd"
+    },
+    {
+      "path": "fixtures/operation-request/negative/wake-cannot-interrupt.json",
+      "bytes": 882,
+      "sha256": "ded5f95f00ee5880687300a6c431eaa6e5aa00c3a4a72af40e728e23cd6be035"
+    },
+    {
+      "path": "fixtures/operation-request/negative/wake-cannot-modify-in-progress.json",
+      "bytes": 900,
+      "sha256": "26abcaa1dab248ed36941c4a517fc9295d725fdb819501e1133c5f18c9c1de2c"
+    },
+    {
+      "path": "fixtures/operation-request/negative/wake-cannot-rejoin.json",
+      "bytes": 726,
+      "sha256": "48b3f7480cfbaefbc0592353f317e3edfc6930d5925a872642ee0ed29b951cd1"
+    },
+    {
+      "path": "fixtures/semantic/conforming/blind-retry-refused-pre-io.json",
+      "bytes": 4287,
+      "sha256": "d42eeae9e4e81ac1e07df93b107db6f5e5ffb53039d9e650e50e83064f3a481b"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-absent-handler-cancelled-late-rejected.json",
+      "bytes": 1305,
+      "sha256": "6bb6ffbce8dfefb8f405d097913db8ca8eabd6129f3cb2a6d44583f6fafb44d9"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-absent-handler-disconnect-unknown.json",
+      "bytes": 1503,
+      "sha256": "edb95094961089858b34a8653db7fbd946968478b852f5a5eb52e4740bcff653"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-absent-handler-lost-ack-unknown.json",
+      "bytes": 1512,
+      "sha256": "3a5ea8486be6a5bfa802b7484fe08dc32e3bad501fb25546b8b7b42040ac8586"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-absent-handler-timeout-unknown.json",
+      "bytes": 1496,
+      "sha256": "b361b325a5a8e460d1b4c6184076b6515349806016bff7dde4ec5e14ce11ace4"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-deadline-equality-approved.json",
+      "bytes": 1435,
+      "sha256": "eb6e5d66d34c43afe478cb6723de870ae22b1ebde28f26bcca6bdfc6c9c70bc4"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-late-answer-rejected.json",
+      "bytes": 1440,
+      "sha256": "a7c53b51591cae9d6956c10a323d4fb065305d1aec08735fae4c714ade3c0370"
+    },
+    {
+      "path": "fixtures/semantic/conforming/callback-offset-on-time-approved.json",
+      "bytes": 1420,
+      "sha256": "28f528f409a1c4bad87ce9a6434ec790639add040dffa8b1b218a6f44f459664"
+    },
+    {
+      "path": "fixtures/semantic/conforming/claude-stdio-start-turn-accepted.json",
+      "bytes": 4611,
+      "sha256": "8a04f5c7324374ab521cb6a6ea8b7c6578a598f6bae9148d6aed0a7feab0850f"
+    },
+    {
+      "path": "fixtures/semantic/conforming/non-exclusive-unknown-state-refused-not-sent.json",
+      "bytes": 4359,
+      "sha256": "2c9c079c8431ba8084beca8f370d631df7423387313e07a86a8b2d6ef5158934"
+    },
+    {
+      "path": "fixtures/semantic/conforming/opencode-http-start-turn-accepted.json",
+      "bytes": 4675,
+      "sha256": "33cca57f2304c4e1d212b894a018cd74cb9b4eda86488fc0dcf5a8c623725c43"
+    },
+    {
+      "path": "fixtures/semantic/conforming/queue-wake-experimental-accepted.json",
+      "bytes": 4529,
+      "sha256": "85754247106d9083aa86ec023c0c00d0454ec5a99ccd2675041ac98d43328e03"
+    },
+    {
+      "path": "fixtures/semantic/conforming/start-turn-idle-accepted.json",
+      "bytes": 4452,
+      "sha256": "faa7605f53cb2c0f07106df84aca1092ad5ff03766d4bcb72ea71d3dfcb5839c"
+    },
+    {
+      "path": "fixtures/semantic/manifest.json",
+      "bytes": 2558,
+      "sha256": "6db81223ee897dc2c8dd78728fed9c5dcf8aaea31e2479f0d59e9382076dd234"
+    },
+    {
+      "path": "fixtures/semantic/negative/absent-handler-approved.json",
+      "bytes": 1415,
+      "sha256": "d94aac269198d20f147fc7e1c7a4cad87a5fabd75744a03522b00c3bacb92fe1"
+    },
+    {
+      "path": "fixtures/semantic/negative/absent-handler-cancelled-emitted-refusal.json",
+      "bytes": 1488,
+      "sha256": "f095e39397340bdf54a9fe69d379da2ca1a3f27991553a57d78f5b4e0152e075"
+    },
+    {
+      "path": "fixtures/semantic/negative/absent-handler-disconnect-claims-confirmed-denial.json",
+      "bytes": 1506,
+      "sha256": "ef2170020c9718952559ca49c264b4a327aad3f4845419058c0e969c2794a065"
+    },
+    {
+      "path": "fixtures/semantic/negative/adapter-experimental-without-host-opt-in.json",
+      "bytes": 4458,
+      "sha256": "04b93cb2b1c494b23e006b6b5b38e3b6eab193a5fd7c302d735c900d1c3a5053"
+    },
+    {
+      "path": "fixtures/semantic/negative/attachment-capability-transport-mismatch.json",
+      "bytes": 4458,
+      "sha256": "708978c91da6d1c9551ba986c9daf4875510bf524e5b7bd48c69f1aeadb8f93e"
+    },
+    {
+      "path": "fixtures/semantic/negative/callback-answer-turn-mismatch.json",
+      "bytes": 1423,
+      "sha256": "070d3936506c7ecc4136f6ecb055bcdacefcc2972ab05fd916a45f1c03572bd6"
+    },
+    {
+      "path": "fixtures/semantic/negative/callback-refusal-uses-forbidden-method.json",
+      "bytes": 1447,
+      "sha256": "ffd60649f25ab4fcfe91c9b15a38b78d5e9af79f349741a5958eba192056b42d"
+    },
+    {
+      "path": "fixtures/semantic/negative/compound-forbidden-native-method.json",
+      "bytes": 4478,
+      "sha256": "e8c78539b18e6a7c317331dbd5401bc53068f8f24aa5388386ce249ea014a08d"
+    },
+    {
+      "path": "fixtures/semantic/negative/digest-mismatch-performed-io.json",
+      "bytes": 4452,
+      "sha256": "6dd714abbe972523c7736d364f3f95a199129daa7f545b0aea7b285bcec51ad8"
+    },
+    {
+      "path": "fixtures/semantic/negative/disconnect-after-send-marked-accepted.json",
+      "bytes": 4469,
+      "sha256": "30503422941b1f662cdcc521588c39eb022f0a292cbccfc88ba740aec073c6c1"
+    },
+    {
+      "path": "fixtures/semantic/negative/drift-or-stale-confidence-performed-io.json",
+      "bytes": 4451,
+      "sha256": "023e93476ac67956768df856adba244581e86feb5118cf36c5e317fe517ce53a"
+    },
+    {
+      "path": "fixtures/semantic/negative/experimental-surface-without-host-opt-in.json",
+      "bytes": 4530,
+      "sha256": "3fcbb13cdcaf5a582a6fb014e83900c16aada41a3d3efaada7b314705aeca83f"
+    },
+    {
+      "path": "fixtures/semantic/negative/expired-fraction-callback-approved.json",
+      "bytes": 1419,
+      "sha256": "75a8f22b426189e061833ac277d2b55e2669b9532ec912b9fb5af6a121acda6f"
+    },
+    {
+      "path": "fixtures/semantic/negative/expired-nanosecond-callback-approved.json",
+      "bytes": 1425,
+      "sha256": "c67de507de0eebc5972e3118c18afee33baac24cc57b928860ca52276cd1ce75"
+    },
+    {
+      "path": "fixtures/semantic/negative/expired-offset-callback-approved.json",
+      "bytes": 1420,
+      "sha256": "5517b2d9ccf9118b7112b4abca16088b8d0ff6591d387e8c6087668c165b910e"
+    },
+    {
+      "path": "fixtures/semantic/negative/late-callback-answer-approved.json",
+      "bytes": 1415,
+      "sha256": "6a237def44a528a1ba743ef1f8695e6652680fcf8882e0b4ac229730286731e8"
+    },
+    {
+      "path": "fixtures/semantic/negative/operation-confidence-unknown-performed-io.json",
+      "bytes": 4444,
+      "sha256": "2a2410b26fed4ff1dd15fe217d760f645e89f9aff4344e345967572366fa35f8"
+    },
+    {
+      "path": "fixtures/semantic/negative/reconcile-generation-mismatch-performed-io.json",
+      "bytes": 4209,
+      "sha256": "459863bca15e1fca9eac1c8fdd678b8765a8af60ddaf64a7fe931f7b09b8ee93"
+    },
+    {
+      "path": "fixtures/semantic/negative/retry-after-unknown-without-reconcile.json",
+      "bytes": 4465,
+      "sha256": "2cd65be8effe83c1f447da9f96eccc99b457040a48cafc0f3ed7a73d9179bc33"
+    },
+    {
+      "path": "fixtures/semantic/negative/start-turn-mapped-to-steer.json",
+      "bytes": 4452,
+      "sha256": "37878fc6af7c818eb150247131af2e7efeb5e9e822c3c82a85c0423aaba54d3a"
+    },
+    {
+      "path": "fixtures/semantic/negative/start-turn-on-non-exclusive-attachment.json",
+      "bytes": 4466,
+      "sha256": "7ef4a05944385acd50468be2cf81599132d35c55cb8de3f6831bd0ae58dc1d15"
+    },
+    {
+      "path": "fixtures/semantic/negative/start-turn-unknown-state-performed-io.json",
+      "bytes": 4455,
+      "sha256": "de802948e691b0810518c7b6ca2d3eb6a46f79ba1234e8ada229941b00a9d708"
+    },
+    {
+      "path": "fixtures/semantic/negative/start-turn-when-active-not-refused.json",
+      "bytes": 4459,
+      "sha256": "2fab7c09137db79671485e0703e72d739b45bd72e4a62e1a02b8f24d27670630"
+    },
+    {
+      "path": "fixtures/semantic/negative/start-turn-without-idle-verification.json",
+      "bytes": 4462,
+      "sha256": "4c32a49373e50d118dd93eb7a8a9960b1e106e8a19d7cfc7d83d22c26e41ee4b"
+    },
+    {
+      "path": "fixtures/semantic/negative/target-mismatch-performed-io.json",
+      "bytes": 4462,
+      "sha256": "dc2e091595be5d76b9de2b27a5e8eb07a00da43b77d7b9200a56d51e8599ee8d"
+    },
+    {
+      "path": "fixtures/semantic/negative/uds-missing-remote-control-status-performed-io.json",
+      "bytes": 4490,
+      "sha256": "255aa56319026225f542d699ea199e5f6309bb531b8c3fefd1d279ae0bf8256d"
+    },
+    {
+      "path": "fixtures/semantic/negative/uds-pin-start-turn-claims-supported-performed-io.json",
+      "bytes": 4479,
+      "sha256": "2e9037ade1cd6ad0789e188d135775563d82f219ddbb614582f2b6817dbf7f59"
+    },
+    {
+      "path": "fixtures/semantic/negative/uds-remote-control-active-performed-io.json",
+      "bytes": 4530,
+      "sha256": "8ef2f6090a00d3a25eb802ff97525294fbf88f9904a1b39297336a4d41b340be"
+    },
+    {
+      "path": "fixtures/semantic/negative/unrelated-accepted-outcome.json",
+      "bytes": 4458,
+      "sha256": "c96592dffcceba30bcde5de41bc48a3bd4b91163a36ba27e6144fe17bfcec5d9"
+    },
+    {
+      "path": "fixtures/semantic/negative/unsupported-uds-start-turn-performed-io.json",
+      "bytes": 4452,
+      "sha256": "30655ee36280e8a9db2ee937b7b593fee2bd54458c0b037dff26d9966691afc7"
+    },
+    {
+      "path": "observation-record.schema.json",
+      "bytes": 4199,
+      "sha256": "381db9883a5148c2dd648c80e114352341bf1e25b30536b03c5ba20a2d4a9953"
+    },
+    {
+      "path": "operation-outcome.schema.json",
+      "bytes": 6606,
+      "sha256": "9e951e359faa98fd07e75dfb3f6cced7978a732079b909740823e641307e9f11"
+    },
+    {
+      "path": "operation-request.schema.json",
+      "bytes": 6724,
+      "sha256": "a37fd3e1381bb224e60ff3e6ea5d8c2b69a7ec80307610b85ab92d210fb208d6"
+    },
+    {
+      "path": "packet-v1/dialect-pins/claude-stream-json-2.1.318.json",
+      "bytes": 1013,
+      "sha256": "eab5a5c957e364d162e6f560eabba6bf8299b3a8dee575ff4f82b3461b35ef62"
+    },
+    {
+      "path": "packet-v1/dialect-pins/codex-app-server-stdio-0.163.0.json",
+      "bytes": 690,
+      "sha256": "f16f229f11af7720383d5ef29fe46b72978ad957a2e9e53d14c1a19bd22c3779"
+    },
+    {
+      "path": "packet-v1/dialect-pins/codex-app-server-stdio-0.166.0.json",
+      "bytes": 815,
+      "sha256": "17315b32793e852ed64b4309374e0a02a5243560e6430fd537f0c9982632a1da"
+    },
+    {
+      "path": "packet-v1/dialect-pins/codex-app-server-uds-0.166.0.json",
+      "bytes": 1165,
+      "sha256": "680fd2d06f0914775daf68a02edde472719dd0ca8786aa4d59e3ab48d129f24b"
+    },
+    {
+      "path": "packet-v1/dialect-pins/grok-acp-v1-schema-1.26.0.json",
+      "bytes": 396,
+      "sha256": "8469a1ac361c6c4c19012f3bbfeda50228d4a663c8f8b5c7b75734298812a963"
+    },
+    {
+      "path": "packet-v1/dialect-pins/opencode-http-v2-2.2.5.json",
+      "bytes": 1097,
+      "sha256": "de4551705d113538f53551d0279b4f8802036757de3ebbfe0aecf00d14824ad5"
+    }
+  ]
+}

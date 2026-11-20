@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/operation-outcome.schema.json",
+  "title": "Controller Class 3 Operation Outcome",
+  "description": "Deterministic four-valued outcome for a controller operation: not-sent, native-rejected, accepted, or unknown. Transport timeouts, disconnects after send, and lost acknowledgements are always unknown.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "request_id",
+    "attachment_id",
+    "attachment_generation",
+    "operation",
+    "outcome",
+    "native_io_performed",
+    "retry_permitted_without_reconcile",
+    "reason_code",
+    "native_correlation",
+    "reconciliation_snapshot"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/operation-outcome/v0"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "attachment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "attachment_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "operation": {
+      "enum": [
+        "start-turn",
+        "queue-turn",
+        "modify-in-progress-turn",
+        "interrupt",
+        "reconcile-target-state",
+        "rejoin-owned-attachment"
+      ]
+    },
+    "outcome": {
+      "enum": ["not-sent", "native-rejected", "accepted", "unknown"]
+    },
+    "native_io_performed": {
+      "type": "boolean"
+    },
+    "retry_permitted_without_reconcile": {
+      "const": false
+    },
+    "reason_code": {
+      "enum": [
+        "none",
+        "target-mismatch-pre-io",
+        "digest-mismatch-pre-io",
+        "generation-mismatch-pre-io",
+        "target-not-idle-pre-io",
+        "remote-control-active-pre-io",
+        "experimental-surface-disabled-pre-io",
+        "unreconciled-prior-unknown-pre-io",
+        "native-protocol-error",
+        "transport-timeout",
+        "disconnect-after-send",
+        "lost-acknowledgement",
+        "lost-host-class12-ack",
+        "unreconciled-in-progress-state"
+      ]
+    },
+    "native_correlation": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/correlation_details" }
+      ]
+    },
+    "reconciliation_snapshot": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/reconciliation_state" }
+      ]
+    }
+  },
+  "$defs": {
+    "correlation_details": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native_method",
+        "native_request_id",
+        "thread_id",
+        "turn_id",
+        "queue_item_id",
+        "client_correlation_id"
+      ],
+      "properties": {
+        "native_method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "not": {
+            "pattern": "(^|\\+|\\s)(turn/steer|command/exec|thread/shellCommand|config/batchWrite|config/value/write)(\\+|\\s|$)"
+          }
+        },
+        "native_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "thread_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "queue_item_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "client_correlation_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "reconciliation_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "thread_status",
+        "queued_client_correlation_ids",
+        "observed_turn_client_ids"
+      ],
+      "properties": {
+        "thread_status": {
+          "enum": ["idle", "in-progress", "unknown"]
+        },
+        "queued_client_correlation_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "observed_turn_client_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "outcome": { "const": "not-sent" } }
+      },
+      "then": {
+        "properties": {
+          "native_io_performed": { "const": false },
+          "reason_code": {
+            "enum": [
+              "target-mismatch-pre-io",
+              "digest-mismatch-pre-io",
+              "generation-mismatch-pre-io",
+              "target-not-idle-pre-io",
+              "remote-control-active-pre-io",
+              "experimental-surface-disabled-pre-io",
+              "unreconciled-prior-unknown-pre-io"
+            ]
+          },
+          "native_correlation": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "outcome": { "const": "accepted" } }
+      },
+      "then": {
+        "properties": {
+          "native_io_performed": { "const": true },
+          "reason_code": { "const": "none" },
+          "native_correlation": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "outcome": { "const": "native-rejected" } }
+      },
+      "then": {
+        "properties": {
+          "native_io_performed": { "const": true },
+          "reason_code": { "const": "native-protocol-error" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "outcome": { "const": "unknown" } }
+      },
+      "then": {
+        "properties": {
+          "reason_code": {
+            "enum": [
+              "transport-timeout",
+              "disconnect-after-send",
+              "lost-acknowledgement",
+              "lost-host-class12-ack",
+              "unreconciled-in-progress-state"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "reason_code": { "const": "unreconciled-in-progress-state" }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": { "const": "unknown" },
+          "native_io_performed": { "const": false },
+          "native_correlation": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "native_io_performed": { "const": true }
+        }
+      },
+      "then": {
+        "properties": {
+          "native_correlation": { "type": "object" }
+        }
+      }
+    }
+  ]
+}

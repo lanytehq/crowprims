@@ -1,0 +1,21 @@
+{
+  "dialect_id": "codex-app-server-0.163.0-stdio-ndjson",
+  "harness": "codex",
+  "runtime_version_pin": "codex-cli 0.163.0",
+  "runtime_executable_sha256": "8813367285524ac798dd96d1b071aea30d58708c7226fd236cd275cf1cfdee31",
+  "transport": "stdio",
+  "exclusive_writer_required": true,
+  "framing": "ndjson",
+  "envelope": "jsonrpc-shaped-without-jsonrpc-member",
+  "surface_stability": "stable",
+  "evidence_source": "docs/evidence/codex-app-server-stdio/profile.json",
+  "supported_operations": {
+    "start-turn": "turn/start",
+    "interrupt": "turn/interrupt",
+    "reconcile-target-state": "thread/turns/list"
+  },
+  "forbidden_methods": [
+    "turn/steer",
+    "command/exec"
+  ]
+}

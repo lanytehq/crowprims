@@ -1,0 +1,190 @@
+{
+  "profile_id": "opencode-http-v2-serve",
+  "revision": 1,
+  "status": "evidence",
+  "qualification": "unqualified",
+  "captured_utc": "2026-11-06T20:27:18Z",
+  "build": {
+    "version_string": "opencode v2.2.5",
+    "executable": "opencode.exe (Mach-O 64-bit executable arm64)",
+    "executable_sha256": "abe4d88594bffb12b364375b8a6732d2d1f7a977195ed1a35c5c76f8e89c9e0e",
+    "platform": {
+      "os": "macOS 26.7.1",
+      "arch": "arm64"
+    },
+    "provenance_note": "An earlier 2026-10-15 proof of concept inspected opencode v2.0.29 (which is no longer installed on the host); this capture was executed against the installed opencode v2.2.5 binary."
+  },
+  "openapi_contract": {
+    "endpoint": "GET /openapi.json",
+    "openapi_version": "3.1.0",
+    "info": {
+      "title": "opencode HttpApi",
+      "version": "0.0.1",
+      "description": "Experimental HttpApi surface for selected instance routes."
+    },
+    "raw_bytes": 350880,
+    "sha256": "f5c4571bf7e9afc22a440875a746f593f988c4c31bf824f602601c04b20e6c8e",
+    "summary_file": "openapi.v2.2.5.summary.json"
+  },
+  "invocation": {
+    "argv": [
+      "opencode",
+      "serve",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      "0"
+    ],
+    "transport": "http+sse",
+    "transport_basis": "`opencode serve --hostname 127.0.0.1 --port 0` binds an OS-assigned loopback port, prints `server listening on http://127.0.0.1:<port>`, and serves HTTP JSON under `/api/*` plus Server-Sent Events on `GET /api/event`.",
+    "listener_ownership_proof": {
+      "method": "port_zero_plus_lsof_listener_pid_match",
+      "invariant": "Spawn with `--hostname 127.0.0.1 --port 0`, parse the bound loopback port from child stdout/socket table, and verify via `lsof -nP -iTCP@127.0.0.1:<port> -sTCP:LISTEN` that the single listening socket PID equals `child.pid` before sending any HTTP request carrying `Authorization: Basic ...`."
+    },
+    "flags_not_used": [
+      "service",
+      "tui",
+      "mini",
+      "acp"
+    ],
+    "shared_daemon": "never contacted (`opencode service` not used; isolated temporary XDG directories per case)",
+    "lifecycle": "headless (owned child, own session and process group, one per case)"
+  },
+  "environment": {
+    "inherited": "none (built from an empty map)",
+    "base_keys": [
+      "HOME",
+      "LANG",
+      "OPENCODE_CONFIG_CONTENT",
+      "OPENCODE_DISABLE_PROJECT_CONFIG",
+      "OPENCODE_SERVER_PASSWORD",
+      "PATH",
+      "TMPDIR",
+      "XDG_CACHE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME"
+    ],
+    "prompt_case_additional_keys": [
+      "DEEPINFRA_API_KEY"
+    ],
+    "xdg_isolation": "fresh temporary XDG_DATA_HOME, XDG_STATE_HOME, XDG_CONFIG_HOME, and XDG_CACHE_HOME per case; operator `auth.json` is never copied or symlinked into the temporary directories",
+    "cwd": "fresh empty temporary directory per case"
+  },
+  "config": {
+    "source": "passed via OPENCODE_CONFIG_CONTENT with OPENCODE_DISABLE_PROJECT_CONFIG=1",
+    "sha256": "c8b71cf75f070f4a50febb600c2cb30e91bb57d609d64d9f733ed9d750d12489",
+    "contents": {
+      "$schema": "https://opencode.ai/config.json",
+      "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash",
+      "small_model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash",
+      "share": "disabled",
+      "autoupdate": false,
+      "permission": {
+        "bash": "ask",
+        "edit": "ask"
+      }
+    }
+  },
+  "auth_surface": {
+    "mechanism": "HTTP Basic Auth (`OPENCODE_SERVER_PASSWORD`, username `opencode` or empty)",
+    "protected_routes": "All `/api/*` routes (including `/api/session`, `/api/event` SSE) and `/openapi.json` return `401 Unauthorized` (`{\"_tag\":\"UnauthorizedError\",\"message\":\"Authentication required\"}`) with `WWW-Authenticate: Basic realm=\"Secure Area\"` when unauthenticated or given a wrong password.",
+    "non_api_routes": "`GET /` serves the static 9571-byte SPA HTML shell (`200 text/html`, containing no session or config data); `POST /session` returns `405 Method Not Allowed` with an empty body."
+  },
+  "dialect": {
+    "rest_prefix": "/api",
+    "sse_endpoint": "GET /api/event",
+    "sse_initial_frame": "server.connected",
+    "observed_sse_events": [
+      "agent.updated",
+      "command.updated",
+      "integration.updated",
+      "model.updated",
+      "models-dev.refreshed",
+      "permission.asked",
+      "permission.replied",
+      "plugin.updated",
+      "project.updated",
+      "provider.updated",
+      "reference.updated",
+      "server.connected",
+      "session.created",
+      "session.execution.interrupted",
+      "session.execution.started",
+      "session.execution.succeeded",
+      "session.inbox.delivered",
+      "session.inbox.enqueued",
+      "session.instructions.updated",
+      "session.renamed",
+      "session.step.ended",
+      "session.step.failed",
+      "session.step.started",
+      "session.step.streamed",
+      "session.text.delta",
+      "session.text.ended",
+      "session.text.started",
+      "session.tool.called",
+      "session.tool.failed",
+      "session.tool.input.ended",
+      "session.tool.input.started",
+      "session.usage.updated",
+      "skill.updated",
+      "websearch.updated"
+    ],
+    "turn_submission": {
+      "endpoint": "POST /api/session/{sessionID}/prompt",
+      "request_fields": [
+        "text",
+        "metadata",
+        "delivery",
+        "id",
+        "files",
+        "agents",
+        "skills",
+        "resume"
+      ],
+      "response_shape": "{\"data\": {\"id\": \"msg_...\", \"sessionID\": \"ses_...\", \"time\": {\"created\": ...}, \"type\": \"user\", \"payload\": {\"text\": \"...\", \"metadata\": {...}}, \"delivery\": \"steer\"|\"queue\"}}",
+      "correlation_chain": "Response returns `data.id` (`msg_...`) and echoes `data.payload.metadata` and `data.payload.text`; `/api/event` emits `session.inbox.enqueued` (with `inboxID == data.id` and `item.payload.metadata`) followed by `session.inbox.delivered` (`inboxID == data.id`) when execution pops the inbox item."
+    },
+    "turn_interrupt": {
+      "endpoint": "POST /api/session/{sessionID}/interrupt",
+      "response_shape": "{\"interrupted\": true}",
+      "resulting_sse": [
+        "session.step.failed (error.type: aborted)",
+        "session.execution.interrupted (reason: user)"
+      ],
+      "resulting_idle_message_outcome": "interrupted"
+    },
+    "permission_callback": {
+      "sse_event": "permission.asked",
+      "list_endpoint": "GET /api/session/{sessionID}/permission",
+      "reply_endpoint": "POST /api/session/{sessionID}/permission/{requestID}/reply",
+      "pinned_refusal_body": {
+        "decision": "reject",
+        "message": "Rejected by controller policy"
+      },
+      "reply_status": 204,
+      "resulting_sse": [
+        "permission.replied (reply: reject)",
+        "session.tool.failed (error.type: permission.rejected, executed: false)"
+      ]
+    },
+    "unknown_api_endpoint": "404 Not Found",
+    "non_api_post": "405 Method Not Allowed on POST /session",
+    "malformed_json_body": "400 Bad Request (`InvalidRequestError` / `HttpBodyError`) on invalid JSON; server stays alive and answers subsequent requests"
+  },
+  "continuity": {
+    "execution_lifetime": "unknown",
+    "context_persistence": "observed within a single owned `opencode serve` process across sequential prompts on the same `sessionID` (`06-second-turn-continuity`)",
+    "resume": "unknown",
+    "reconnect": "unknown"
+  },
+  "evidence": {
+    "captures": "captures/",
+    "openapi_summary": "openapi.v2.2.5.summary.json",
+    "correlation": "correlation.md",
+    "process": "process-evidence.md",
+    "schema_validation": "schema-validation.md",
+    "capabilities": "capability-matrix.md"
+  }
+}

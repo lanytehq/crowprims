@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/callback-request.schema.json",
+  "title": "Controller Class 4 Harness-Originated Callback Request",
+  "description": "Harness-originated permission, approval, file, MCP, or clarification callback bound to exact attachment, turn, request identifier, and attachment generation with an explicit deadline and cancellation handle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "callback_id",
+    "attachment_id",
+    "attachment_generation",
+    "turn_id",
+    "native_request_id",
+    "callback_kind",
+    "native_method",
+    "received_at",
+    "deadline_at",
+    "cancellation_token",
+    "handler_registered",
+    "pinned_refusal_method"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/callback-request/v0"
+    },
+    "callback_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "attachment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "attachment_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "native_request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "callback_kind": {
+      "enum": [
+        "command-approval",
+        "file-permission",
+        "mcp-tool-approval",
+        "clarification",
+        "unknown-request"
+      ]
+    },
+    "native_method": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "not": {
+        "pattern": "(^|\\+|\\s)(turn/steer|command/exec|thread/shellCommand|config/batchWrite|config/value/write)(\\+|\\s|$)"
+      }
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "deadline_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "cancellation_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "handler_registered": {
+      "type": "boolean"
+    },
+    "pinned_refusal_method": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "not": {
+        "pattern": "(^|\\+|\\s)(turn/steer|command/exec|thread/shellCommand|config/batchWrite|config/value/write)(\\+|\\s|$)"
+      }
+    }
+  }
+}

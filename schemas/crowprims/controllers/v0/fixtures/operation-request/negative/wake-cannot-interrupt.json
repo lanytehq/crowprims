@@ -1,0 +1,27 @@
+{
+  "contract": "crowprims/controllers/operation-request/v0",
+  "request_id": "fixture-req-interrupt-01",
+  "attachment_id": "fixture-att-codex-stdio-01",
+  "attachment_generation": 1,
+  "target_id": "<ID_24>",
+  "operation": "interrupt",
+  "origin": "signal-wake",
+  "authorization": {
+    "claim_id": "fixture-claim-03",
+    "delivery_id": "fixture-delivery-03",
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "attachment_generation": 1,
+    "durable_fence_committed": true,
+    "operation_grant": "interrupt"
+  },
+  "precondition": {
+    "requires_verified_idle": false,
+    "observed_target_state": "in-progress"
+  },
+  "input": {
+    "client_correlation_id": "fixture-corr-03",
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "text_bytes": 0,
+    "interrupt_turn_id": "<ID_25>"
+  }
+}

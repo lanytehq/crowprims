@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/identity-search-report.schema.json",
+  "title": "Bounded Session Identity Search Report",
+  "description": "Sessions whose bounded driver-owned sources contain configured exact markers. Marker values and source excerpts are never emitted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "matches", "inconclusive", "drivers", "warnings", "observed_at", "sessions_truncated", "results_truncated", "warnings_truncated"],
+  "properties": {
+    "contract": { "const": "crowprims/identity-search-report/v0" },
+    "matches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "marker_labels", "scan_truncated"],
+        "properties": {
+          "session": { "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json" },
+          "marker_labels": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            }
+          },
+          "scan_truncated": {
+            "description": "True when the per-session byte bound was reached. A match remains positive evidence; absent labels are inconclusive.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "inconclusive": {
+      "description": "Sessions with no matched marker before a source byte or row bound stopped inspection.",
+      "type": "array",
+      "items": { "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json" }
+    },
+    "drivers": {
+      "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-discovery-report.schema.json#/properties/drivers"
+    },
+    "warnings": {
+      "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-discovery-report.schema.json#/properties/warnings"
+    },
+    "observed_at": {
+      "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-discovery-report.schema.json#/properties/observed_at"
+    },
+    "sessions_truncated": {
+      "description": "True when the per-search session-count bound stopped source inspection.",
+      "type": "boolean"
+    },
+    "results_truncated": {
+      "description": "True when the report result-count bound stopped the search.",
+      "type": "boolean"
+    },
+    "warnings_truncated": {
+      "description": "True only when the caller warning-count bound cut the warning list. Caller-bound truncation is reported by flags, never by a warning code.",
+      "type": "boolean"
+    }
+  }
+}

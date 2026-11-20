@@ -1,0 +1,32 @@
+{
+  "contract": "crowprims/recovery-census-request/v0",
+  "harnesses": [
+    "codex",
+    "grok"
+  ],
+  "source_roots": {
+    "codex": "/synthetic/codex",
+    "grok": "/synthetic/grok",
+    "opencode": "/synthetic/opencode"
+  },
+  "cwd": {
+    "path": "/synthetic/projects",
+    "mode": "subtree"
+  },
+  "time": {
+    "from_inclusive": "2026-09-01T00:00:00Z",
+    "before_exclusive": "2026-10-01T00:00:00Z",
+    "unknown": "include"
+  },
+  "limits": {
+    "max_results": 5,
+    "max_entries": 5000,
+    "max_metadata_reads": 5000,
+    "max_candidates": 3000,
+    "max_metadata_bytes": 16777216,
+    "max_record_bytes": 65536,
+    "max_report_bytes": 1048576,
+    "max_warnings": 100,
+    "max_elapsed_ms": 30000
+  }
+}

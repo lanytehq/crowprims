@@ -1,0 +1,22 @@
+{
+  "contract": "crowprims/controllers/operation-request/v0",
+  "request_id": "fixture-req-rejoin-01",
+  "attachment_id": "fixture-att-codex-uds-01",
+  "attachment_generation": 2,
+  "target_id": "<ID_4>",
+  "operation": "rejoin-owned-attachment",
+  "origin": "host-command",
+  "authorization": {
+    "claim_id": "fixture-claim-rejoin-01",
+    "delivery_id": "fixture-delivery-rejoin-01",
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "attachment_generation": 2,
+    "durable_fence_committed": true,
+    "operation_grant": "rejoin-owned-attachment"
+  },
+  "precondition": {
+    "requires_verified_idle": false,
+    "observed_target_state": "not-applicable"
+  },
+  "input": null
+}

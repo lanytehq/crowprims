@@ -1,0 +1,41 @@
+{
+  "kind": "callback-exchange",
+  "attachment_policy_handle": "policy:fixture-acp-seat-01",
+  "request_cancelled": false,
+  "request_completed": false,
+  "current_attachment_generation": 1,
+  "transport_anomaly": "none",
+  "callback_request": {
+    "contract": "crowprims/controllers/callback-request/v0",
+    "callback_id": "fixture-cb-grok-acp-01",
+    "attachment_id": "fixture-att-grok-acp-01",
+    "attachment_generation": 1,
+    "turn_id": "<ID_31>",
+    "native_request_id": "acp-req-07",
+    "callback_kind": "command-approval",
+    "native_method": "session/request_permission",
+    "received_at": "2026-11-03T12:00:00Z",
+    "deadline_at": "2026-11-03T12:00:30.123456789Z",
+    "cancellation_token": "cancel-tok-fixture-01",
+    "handler_registered": true,
+    "pinned_refusal_method": "session/request_permission:reject"
+  },
+  "callback_answer": {
+    "contract": "crowprims/controllers/callback-answer/v0",
+    "callback_id": "fixture-cb-grok-acp-01",
+    "attachment_id": "fixture-att-grok-acp-01",
+    "attachment_generation": 1,
+    "turn_id": "<ID_31>",
+    "native_request_id": "acp-req-07",
+    "resolution": "host-approved",
+    "presented_at": "2026-11-03T12:00:30.123456789Z",
+    "grant": {
+      "grant_id": "fixture-grant-01",
+      "policy_handle": "policy:fixture-acp-seat-01",
+      "decision": "approve"
+    },
+    "late_reason": "none",
+    "native_io_performed": true,
+    "refusal_receipt": null
+  }
+}

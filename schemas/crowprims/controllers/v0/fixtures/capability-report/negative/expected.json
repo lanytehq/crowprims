@@ -1,0 +1,22 @@
+{
+  "exposes-class1-lifecycle.json": {
+    "keyword": "const",
+    "mentions": "exposed_action_classes"
+  },
+  "ranked-confidence-rejected.json": {
+    "keyword": "enum",
+    "mentions": "adapter_confidence"
+  },
+  "interactive-ui-capability-rejected.json": {
+    "keyword": "enum",
+    "mentions": "control_surface"
+  },
+  "live-seat-supports-start-turn.json": {
+    "keyword": "const",
+    "mentions": "supported"
+  },
+  "compound-forbidden-method-rejected.json": {
+    "keyword": "not",
+    "mentions": "native_method"
+  }
+}

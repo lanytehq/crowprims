@@ -1,0 +1,121 @@
+{
+  "profile_id": "codex-app-server-stdio",
+  "revision": 1,
+  "status": "evidence",
+  "qualification": "unqualified",
+  "captured_utc": "2026-10-17T02:25:10Z",
+  "build": {
+    "version_string": "codex-cli 0.163.0",
+    "executable": "codex (standalone release 0.163.0-aarch64-apple-darwin)",
+    "executable_sha256": "8813367285524ac798dd96d1b071aea30d58708c7226fd236cd275cf1cfdee31",
+    "platform": {
+      "os": "macOS 26.7.1",
+      "arch": "arm64"
+    },
+    "provenance_note": "An earlier proof of concept used codex-cli 0.162.1; that build was not used here."
+  },
+  "invocation": {
+    "argv": [
+      "codex",
+      "app-server"
+    ],
+    "transport": "stdio",
+    "transport_basis": "`codex app-server --help`: `--listen <URL>` ... Supported values: `stdio://` (default)",
+    "flags_not_used": [
+      "--listen",
+      "proxy",
+      "daemon",
+      "--ws-auth"
+    ],
+    "control_socket": "not opened",
+    "lifecycle": "headless (owned child, own session and process group, one per case)"
+  },
+  "environment": {
+    "inherited": "none (built from an empty map)",
+    "keys": [
+      "CODEX_HOME",
+      "HOME",
+      "LANG",
+      "PATH",
+      "TMPDIR"
+    ],
+    "home": "fresh temporary directory per case containing only a copy of the login file and the config below",
+    "cwd": "fresh empty temporary directory per case"
+  },
+  "config": {
+    "source": "minimal file written per case; no user config profile used",
+    "sha256": "see captures/*/provenance.json config_sha256",
+    "contents": {
+      "approval_policy": "never",
+      "sandbox_mode": "read-only",
+      "analytics.enabled": false
+    },
+    "mcp_servers_configured": "none",
+    "mcp_servers_observed": [
+      "codex_apps (built-in; mcpServer/startupStatus/updated starting -> ready)"
+    ]
+  },
+  "handshake": {
+    "initialize_request": {
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "clientInfo": {
+          "name": "capture-client",
+          "version": "0"
+        }
+      }
+    },
+    "initialize_response": {
+      "id": 1,
+      "result": {
+        "userAgent": "capture-client/0.163.0 (Mac OS 26.7.1; arm64) unknown (capture-client; 0)",
+        "codexHome": "<PATH_1>",
+        "platformFamily": "unix",
+        "platformOs": "macos"
+      }
+    },
+    "initialized_notification": {
+      "method": "initialized"
+    },
+    "declared_capabilities": "none: the initialize response carries no capabilities object in this build"
+  },
+  "thread_start_effective": {
+    "model": "gpt-6.1-sol",
+    "modelProvider": "openai",
+    "approvalPolicy": "never",
+    "sandbox": {
+      "type": "readOnly",
+      "networkAccess": false
+    },
+    "thread.source": "vscode (reported by the server; the client was the capture harness)"
+  },
+  "dialect": {
+    "framing": "newline-delimited JSON over stdin/stdout",
+    "envelope": "JSON-RPC-shaped request/response/notification with no `jsonrpc` member (per the build's generated schema and every observed frame)",
+    "schema": "see schema-validation.md",
+    "unsolicited_notifications": [
+      "remoteControl/status/changed",
+      "account/updated",
+      "account/rateLimits/updated",
+      "mcpServer/startupStatus/updated",
+      "thread/tokenUsage/updated",
+      "thread/status/changed"
+    ],
+    "unknown_method": "error -32600 'Invalid request: unknown variant ...' listing valid methods",
+    "malformed_frame": "no stdout reply; one ERROR line on stderr ('Failed to deserialize JSONRPCMessage'); server stays up and answers the next request"
+  },
+  "continuity": {
+    "execution_lifetime": "unknown",
+    "context_persistence": "unknown",
+    "resume": "unknown",
+    "reconnect": "unknown"
+  },
+  "evidence": {
+    "captures": "captures/",
+    "correlation": "correlation.md",
+    "process": "process-evidence.md",
+    "schema_validation": "schema-validation.md",
+    "capabilities": "capability-matrix.md"
+  }
+}

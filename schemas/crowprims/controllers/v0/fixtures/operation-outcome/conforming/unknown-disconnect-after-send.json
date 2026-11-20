@@ -1,0 +1,20 @@
+{
+  "contract": "crowprims/controllers/operation-outcome/v0",
+  "request_id": "fixture-req-start-eof-01",
+  "attachment_id": "fixture-att-codex-stdio-01",
+  "attachment_generation": 1,
+  "operation": "start-turn",
+  "outcome": "unknown",
+  "native_io_performed": true,
+  "retry_permitted_without_reconcile": false,
+  "reason_code": "disconnect-after-send",
+  "native_correlation": {
+    "native_method": "turn/start",
+    "native_request_id": "3",
+    "thread_id": "<ID_13>",
+    "turn_id": "<ID_14>",
+    "queue_item_id": null,
+    "client_correlation_id": "fixture-corr-eof-01"
+  },
+  "reconciliation_snapshot": null
+}

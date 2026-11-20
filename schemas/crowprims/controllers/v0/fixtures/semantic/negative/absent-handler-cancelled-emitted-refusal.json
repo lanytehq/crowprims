@@ -1,0 +1,42 @@
+{
+  "kind": "callback-exchange",
+  "attachment_policy_handle": "policy:fixture-acp-seat-01",
+  "request_cancelled": true,
+  "request_completed": false,
+  "current_attachment_generation": 1,
+  "transport_anomaly": "none",
+  "callback_request": {
+    "contract": "crowprims/controllers/callback-request/v0",
+    "callback_id": "fixture-cb-grok-acp-02",
+    "attachment_id": "fixture-att-grok-acp-01",
+    "attachment_generation": 1,
+    "turn_id": "<ID_31>",
+    "native_request_id": "acp-req-08",
+    "callback_kind": "file-permission",
+    "native_method": "session/request_permission",
+    "received_at": "2026-11-03T12:01:00Z",
+    "deadline_at": "2026-11-03T12:01:30Z",
+    "cancellation_token": "cancel-tok-fixture-02",
+    "handler_registered": false,
+    "pinned_refusal_method": "session/request_permission:reject"
+  },
+  "callback_answer": {
+    "contract": "crowprims/controllers/callback-answer/v0",
+    "callback_id": "fixture-cb-grok-acp-02",
+    "attachment_id": "fixture-att-grok-acp-01",
+    "attachment_generation": 1,
+    "turn_id": "<ID_31>",
+    "native_request_id": "acp-req-08",
+    "resolution": "absent-handler-refused",
+    "presented_at": "2026-11-03T12:01:01Z",
+    "grant": null,
+    "late_reason": "none",
+    "native_io_performed": true,
+    "refusal_receipt": {
+      "pinned_refusal_method": "session/request_permission:reject",
+      "pinned_refusal_emitted": true,
+      "native_ack_status": "confirmed-denial",
+      "failure_reason": "none"
+    }
+  }
+}

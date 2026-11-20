@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/recovery-census-failure.schema.json",
+  "title": "Recovery Census Failure",
+  "description": "A bounded content-free failure; usable as an admission error or report gap.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "code", "operation", "harness", "driver", "retryable", "detail"],
+  "properties": {
+    "contract": { "const": "crowprims/recovery-census-failure/v0" },
+    "code": {
+      "enum": ["invalid_request", "unsupported_version", "unsupported_driver", "source_missing", "source_unreadable", "source_changed", "source_refused", "invalid_timestamp", "budget_exhausted", "report_limit", "cancelled", "internal"]
+    },
+    "operation": { "enum": ["admit", "enumerate", "read_metadata", "render"] },
+    "harness": { "type": ["string", "null"], "enum": ["claude-code", "codex", "grok", "opencode", null] },
+    "driver": { "type": ["string", "null"], "maxLength": 128, "pattern": "^[a-z][a-z0-9-]*$" },
+    "retryable": { "type": ["boolean", "null"] },
+    "detail": { "type": "string", "minLength": 1, "maxLength": 512 }
+  }
+}

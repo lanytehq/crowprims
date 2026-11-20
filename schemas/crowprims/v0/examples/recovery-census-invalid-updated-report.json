@@ -1,0 +1,101 @@
+{
+  "contract": "crowprims/recovery-census-report/v0",
+  "observed_from": "2026-09-17T12:00:00Z",
+  "observed_through": "2026-09-17T12:00:01Z",
+  "sessions": [
+    {
+      "record": {
+        "contract": "crowprims/session-record/v0",
+        "driver": "codex-jsonl-v1",
+        "harness": "codex",
+        "session_id": "synthetic-session-1",
+        "harness_version": null,
+        "working_directory": "/synthetic/projects/example",
+        "created_at": "2026-09-15T10:00:00Z",
+        "updated_at": null,
+        "provenance": {
+          "working_directory": "harness-metadata",
+          "created_at": "harness-metadata",
+          "updated_at": null
+        },
+        "source": {
+          "kind": "jsonl",
+          "locator": "/synthetic/codex/old-date/synthetic-session-1.jsonl"
+        },
+        "compatibility": "unknown-version",
+        "observed_live": false,
+        "pid": null
+      },
+      "selection_time": "2026-09-15T10:00:00Z",
+      "selection_time_source": "created_at"
+    }
+  ],
+  "coverage": [
+    {
+      "harness": "codex",
+      "driver": "codex-jsonl-v1",
+      "requested": true,
+      "executed": true,
+      "complete": true,
+      "allocated": {
+        "entries": 2500,
+        "metadata_reads": 2500,
+        "candidates": 1500,
+        "metadata_bytes": 8388608
+      },
+      "entries_visited": 12,
+      "metadata_reads": 7,
+      "candidates_examined": 7,
+      "accepted_candidates": 1,
+      "returned_count": 1,
+      "metadata_bytes_read": 2048,
+      "reasons": [
+        "complete"
+      ],
+      "invalid_timestamps": 1,
+      "unknown_time_excluded": 0,
+      "unknown_time_included": 0
+    },
+    {
+      "harness": "grok",
+      "driver": "grok-summary-v1",
+      "requested": true,
+      "executed": true,
+      "complete": true,
+      "allocated": {
+        "entries": 2500,
+        "metadata_reads": 2500,
+        "candidates": 1500,
+        "metadata_bytes": 8388608
+      },
+      "entries_visited": 3,
+      "metadata_reads": 2,
+      "candidates_examined": 2,
+      "accepted_candidates": 0,
+      "returned_count": 0,
+      "metadata_bytes_read": 512,
+      "reasons": [
+        "complete"
+      ],
+      "invalid_timestamps": 0,
+      "unknown_time_excluded": 0,
+      "unknown_time_included": 0
+    }
+  ],
+  "failures": [
+    {
+      "contract": "crowprims/recovery-census-failure/v0",
+      "code": "invalid_timestamp",
+      "operation": "read_metadata",
+      "harness": "codex",
+      "driver": "codex-jsonl-v1",
+      "retryable": false,
+      "detail": "updated time was malformed and was normalized to null"
+    }
+  ],
+  "matched_total": 1,
+  "results_truncated": false,
+  "examination_complete": true,
+  "warnings_truncated": false,
+  "output_limits": []
+}

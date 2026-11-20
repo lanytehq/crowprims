@@ -1,0 +1,9 @@
+{
+  "contract": "crowprims/recovery-census-failure/v0",
+  "code": "invalid_request",
+  "operation": "admit",
+  "harness": null,
+  "driver": null,
+  "retryable": false,
+  "detail": "time range is inverted"
+}

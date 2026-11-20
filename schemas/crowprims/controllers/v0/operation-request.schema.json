@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/operation-request.schema.json",
+  "title": "Controller Class 3 Session Operation Request",
+  "description": "Bounded Class 3 session operation over a host-supplied attachment. Starting, queuing, and modifying an in-progress turn are distinct operations; signal-wake is restricted to start-turn and queue-turn; input is narrow host-built data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "request_id",
+    "attachment_id",
+    "attachment_generation",
+    "target_id",
+    "operation",
+    "origin",
+    "authorization",
+    "precondition",
+    "input"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/operation-request/v0"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "attachment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "attachment_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "target_id": {
+      "description": "Must match the bound attachment's target_identity.native_target_id; any mismatch is rejected before native I/O.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "operation": {
+      "enum": [
+        "start-turn",
+        "queue-turn",
+        "modify-in-progress-turn",
+        "interrupt",
+        "reconcile-target-state",
+        "rejoin-owned-attachment"
+      ]
+    },
+    "origin": {
+      "enum": ["host-command", "signal-wake", "reconciliation"]
+    },
+    "authorization": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/authorization_fence" }
+      ]
+    },
+    "precondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requires_verified_idle", "observed_target_state"],
+      "properties": {
+        "requires_verified_idle": {
+          "type": "boolean"
+        },
+        "observed_target_state": {
+          "enum": ["idle", "in-progress", "unknown", "not-applicable"]
+        }
+      }
+    },
+    "input": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/narrow_input" }
+      ]
+    }
+  },
+  "$defs": {
+    "authorization_fence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "claim_id",
+        "delivery_id",
+        "content_sha256",
+        "attachment_generation",
+        "durable_fence_committed",
+        "operation_grant"
+      ],
+      "properties": {
+        "claim_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "attachment_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "durable_fence_committed": {
+          "const": true
+        },
+        "operation_grant": {
+          "enum": [
+            "start-turn",
+            "queue-turn",
+            "modify-in-progress-turn",
+            "interrupt",
+            "rejoin-owned-attachment"
+          ]
+        }
+      }
+    },
+    "narrow_input": {
+      "description": "Narrow host-built data. Exposes no model, tools, cwd, sandbox, approval policy, or system/developer instruction overrides.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client_correlation_id",
+        "content_sha256",
+        "text_bytes",
+        "interrupt_turn_id"
+      ],
+      "properties": {
+        "client_correlation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "text_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 262144
+        },
+        "interrupt_turn_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "origin": { "const": "signal-wake" } }
+      },
+      "then": {
+        "properties": {
+          "operation": { "enum": ["start-turn", "queue-turn"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "start-turn" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "enum": ["host-command", "signal-wake"] },
+          "authorization": { "type": "object" },
+          "precondition": {
+            "properties": { "requires_verified_idle": { "const": true } }
+          },
+          "input": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "queue-turn" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "enum": ["host-command", "signal-wake"] },
+          "authorization": { "type": "object" },
+          "input": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "modify-in-progress-turn" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "const": "host-command" },
+          "authorization": { "type": "object" },
+          "input": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "interrupt" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "const": "host-command" },
+          "authorization": { "type": "object" },
+          "input": {
+            "type": "object",
+            "properties": {
+              "interrupt_turn_id": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "rejoin-owned-attachment" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "const": "host-command" },
+          "authorization": {
+            "type": "object",
+            "properties": {
+              "operation_grant": { "const": "rejoin-owned-attachment" }
+            }
+          },
+          "input": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "reconcile-target-state" } }
+      },
+      "then": {
+        "properties": {
+          "origin": { "const": "reconciliation" },
+          "input": { "type": "null" }
+        }
+      }
+    }
+  ]
+}

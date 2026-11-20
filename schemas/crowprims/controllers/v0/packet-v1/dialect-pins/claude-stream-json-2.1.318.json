@@ -1,0 +1,26 @@
+{
+  "dialect_id": "claude-stream-json-2.1.318",
+  "harness": "claude-code",
+  "runtime_version_pin": "2.1.318 (Claude Code)",
+  "runtime_executable_sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+  "transport": "stdio",
+  "exclusive_writer_required": true,
+  "framing": "ndjson-stream-json",
+  "envelope": "claude-stream-json",
+  "surface_stability": "stable",
+  "evidence_source": "docs/evidence/claude-code-stream-json-stdio/profile.json",
+  "supported_operations": {
+    "start-turn": "stream-json:user",
+    "interrupt": "control_request:interrupt"
+  },
+  "unsupported_operations": {
+    "queue-turn": "owned-headless-stdio-only",
+    "modify-in-progress-turn": "not-exposed-by-controller-v0",
+    "reconcile-target-state": "stdio-pipe-has-no-readonly-query",
+    "rejoin-owned-attachment": "stdio-pipe-bound-to-child-lifetime"
+  },
+  "callback_methods": {
+    "permission_request": "control_request:can_use_tool",
+    "pinned_refusal": "control_response:can_use_tool:deny"
+  }
+}

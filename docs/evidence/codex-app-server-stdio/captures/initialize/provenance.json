@@ -1,0 +1,41 @@
+{
+  "case": "initialize",
+  "source": "real",
+  "captured_utc": "2026-10-17T02:25:10Z",
+  "argv": [
+    "codex",
+    "app-server"
+  ],
+  "env_keys": [
+    "CODEX_HOME",
+    "HOME",
+    "LANG",
+    "PATH",
+    "TMPDIR"
+  ],
+  "config_sha256": "418a28d4bc4ff9951054b7b93a8ae37ce09837311f8c255b8dad326165ea9606",
+  "frames": 6,
+  "process": {
+    "pid": 93333,
+    "pgid": 93333,
+    "errors": [],
+    "exit": "running at cleanup",
+    "sigterm": "sent",
+    "final_kill": {
+      "killpg": "no such group",
+      "per_pid_kill": []
+    },
+    "returncode": 0,
+    "drained": true,
+    "orphans": {
+      "result": "no orphans observed"
+    }
+  },
+  "harness_error": null,
+  "sanitization": [
+    "identifier, host and path values replaced by stable placeholders shared across cases",
+    "account usage values replaced by typed placeholders",
+    "raw byte encodings and byte tees retained privately, not committed",
+    "no frame dropped, reordered or merged"
+  ]
+}

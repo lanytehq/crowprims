@@ -1,0 +1,18 @@
+{
+  "discovery-field-injected.json": {
+    "keyword": "additionalProperties",
+    "mentions": "discovered_pid"
+  },
+  "interactive-ui-surface-rejected.json": {
+    "keyword": "enum",
+    "mentions": "control_surface"
+  },
+  "raw-credential-rejected.json": {
+    "keyword": "pattern",
+    "mentions": "credentials_handle"
+  },
+  "live-uds-claims-exclusive-writer.json": {
+    "keyword": "const",
+    "mentions": "exclusive_writer"
+  }
+}

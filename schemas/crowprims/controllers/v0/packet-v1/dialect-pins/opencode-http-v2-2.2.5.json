@@ -1,0 +1,26 @@
+{
+  "dialect_id": "opencode-http-v2-2.2.5",
+  "harness": "opencode",
+  "runtime_version_pin": "opencode v2.2.5",
+  "runtime_executable_sha256": "abe4d88594bffb12b364375b8a6732d2d1f7a977195ed1a35c5c76f8e89c9e0e",
+  "transport": "tcp",
+  "exclusive_writer_required": true,
+  "framing": "http-1.1-json-plus-sse",
+  "envelope": "opencode-http-v2",
+  "surface_stability": "stable",
+  "evidence_source": "docs/evidence/opencode-http-v2-serve/profile.json",
+  "supported_operations": {
+    "start-turn": "POST /api/session/{sessionID}/prompt",
+    "interrupt": "POST /api/session/{sessionID}/interrupt",
+    "reconcile-target-state": "GET /api/session/active + GET /api/session/{sessionID}/message?order=asc"
+  },
+  "unsupported_operations": {
+    "queue-turn": "owned-headless-attachment-only",
+    "modify-in-progress-turn": "not-exposed-by-controller-v0",
+    "rejoin-owned-attachment": "reattach-uses-fresh-verify-owned-session"
+  },
+  "callback_methods": {
+    "permission_request": "permission.asked",
+    "pinned_refusal": "POST /api/session/{sessionID}/permission/{requestID}/reply:reject"
+  }
+}

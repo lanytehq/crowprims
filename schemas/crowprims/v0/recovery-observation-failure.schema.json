@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/recovery-observation-failure.schema.json",
+  "title": "Targeted Recovery Observation Failure",
+  "description": "A bounded content-free failure with no source locator or raw metadata.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "code", "operation", "retryable", "detail", "work"],
+  "properties": {
+    "contract": { "const": "crowprims/recovery-observation-failure/v0" },
+    "code": { "enum": ["invalid_request", "unsupported_version", "unsupported_driver", "source_missing", "source_unreadable", "source_changed", "source_refused", "budget_exhausted", "report_limit", "cancelled", "internal"] },
+    "operation": { "enum": ["admit", "resolve", "read_metadata", "render"] },
+    "retryable": { "type": "boolean" },
+    "detail": { "type": "string" },
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries_visited", "metadata_reads", "metadata_bytes_read"],
+      "properties": {
+        "entries_visited": { "const": 0 },
+        "metadata_reads": { "type": "integer", "minimum": 0, "maximum": 256 },
+        "metadata_bytes_read": { "type": "integer", "minimum": 0, "maximum": 1048576 }
+      }
+    }
+  },
+  "oneOf": [
+    { "properties": { "code": { "const": "invalid_request" }, "detail": { "const": "observation request rejected" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "unsupported_version" }, "detail": { "const": "unsupported observation contract" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "unsupported_driver" }, "detail": { "const": "unsupported observation driver" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "source_missing" }, "detail": { "const": "selected source missing" }, "retryable": { "const": true } } },
+    { "properties": { "code": { "const": "source_unreadable" }, "detail": { "const": "selected source unreadable" }, "retryable": { "const": true } } },
+    { "properties": { "code": { "const": "source_changed" }, "detail": { "const": "selected metadata leaf changed during observation" }, "retryable": { "const": true } } },
+    { "properties": { "code": { "const": "source_refused" }, "detail": { "const": "selected source refused" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "budget_exhausted" }, "detail": { "const": "observation budget exhausted" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "report_limit" }, "detail": { "const": "observation report limit reached" }, "retryable": { "const": false } } },
+    { "properties": { "code": { "const": "cancelled" }, "detail": { "const": "observation cancelled" }, "retryable": { "const": true } } },
+    { "properties": { "code": { "const": "internal" }, "detail": { "const": "internal observation failure" }, "retryable": { "const": false } } }
+  ]
+}

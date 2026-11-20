@@ -1,0 +1,6 @@
+{"seq":1,"t_ms":0,"dir":"c2s","newline":true,"kind":"request","id":1,"method":"initialize","message":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"capture-client","version":"0"}}}}
+{"seq":2,"t_ms":70,"dir":"s2c","newline":true,"kind":"response","id":1,"message":{"id":1,"result":{"userAgent":"capture-client/0.163.0 (Mac OS 26.7.1; arm64) unknown (capture-client; 0)","codexHome":"<PATH_1>","platformFamily":"unix","platformOs":"macos"}}}
+{"seq":3,"t_ms":70,"dir":"c2s","newline":true,"kind":"notification","method":"initialized","message":{"method":"initialized"}}
+{"seq":4,"t_ms":70,"dir":"s2c","newline":true,"kind":"notification","method":"remoteControl/status/changed","message":{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"<HOST_1>","installationId":"<ID_1>","environmentId":null},"emittedAtMs":1792203910955}}
+{"seq":5,"t_ms":567,"dir":"s2c","newline":true,"kind":"notification","method":"account/updated","message":{"method":"account/updated","params":{"authMode":"chatgpt","planType":"<PLAN_TYPE>"},"emittedAtMs":1792203911452}}
+{"seq":6,"t_ms":3154,"dir":"s2c","event":"stdout_eof"}

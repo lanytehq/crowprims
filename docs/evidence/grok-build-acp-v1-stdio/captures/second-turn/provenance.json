@@ -1,0 +1,42 @@
+{
+  "case": "second-turn",
+  "source": "real",
+  "captured_utc": "2026-11-06T12:34:38Z",
+  "argv": [
+    "grok",
+    "agent",
+    "--no-leader",
+    "stdio"
+  ],
+  "env_keys": [
+    "HOME",
+    "LANG",
+    "PATH",
+    "TMPDIR"
+  ],
+  "config_sha256": "44d59a0420d0d360baac580a1f22008f62d6a84d99f212b9f95e7b5d8fa14948",
+  "frames": 53,
+  "process": {
+    "pid": 42368,
+    "pgid": 42368,
+    "errors": [],
+    "exit": "running at cleanup",
+    "sigterm": "sent",
+    "final_kill": {
+      "killpg": "no such group",
+      "per_pid_kill": []
+    },
+    "returncode": 143,
+    "drained": true,
+    "orphans": {
+      "result": "no orphans observed"
+    }
+  },
+  "harness_error": null,
+  "sanitization": [
+    "identifier, host and path values replaced by stable bijective placeholders shared across cases",
+    "account cost telemetry (costUsdTicks) replaced by typed placeholder <COST_USD_TICKS>",
+    "raw byte encodings and byte tees retained privately, not committed",
+    "no frame dropped, reordered or merged"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json",
+  "title": "Observed Harness Session",
+  "description": "A content-free, read-only observation of one coding-harness session. Harness-reported fields are metadata, not identity or authority proof.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "driver",
+    "harness",
+    "session_id",
+    "harness_version",
+    "working_directory",
+    "created_at",
+    "updated_at",
+    "provenance",
+    "source",
+    "compatibility",
+    "observed_live",
+    "pid"
+  ],
+  "properties": {
+    "contract": { "const": "crowprims/session-record/v0" },
+    "driver": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+    "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "harness_version": { "type": ["string", "null"], "maxLength": 128 },
+    "working_directory": { "type": ["string", "null"], "maxLength": 4096 },
+    "created_at": { "type": ["string", "null"], "format": "date-time" },
+    "updated_at": { "type": ["string", "null"], "format": "date-time" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["working_directory", "created_at", "updated_at"],
+      "properties": {
+        "working_directory": { "$ref": "#/$defs/provenance" },
+        "created_at": { "$ref": "#/$defs/provenance" },
+        "updated_at": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "locator"],
+      "properties": {
+        "kind": { "enum": ["json", "jsonl", "sqlite"] },
+        "locator": { "type": "string", "minLength": 1, "maxLength": 4096 }
+      }
+    },
+    "compatibility": {
+      "enum": ["compatible", "untested-version", "unknown-version"]
+    },
+    "observed_live": {
+      "description": "Positive process evidence only. False means not observed, not proven stopped.",
+      "type": "boolean"
+    },
+    "pid": { "type": ["integer", "null"], "minimum": 1 }
+  },
+  "$defs": {
+    "provenance": {
+      "type": ["string", "null"],
+      "enum": ["filesystem-metadata", "harness-metadata", "source-path", null]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "observed_live": { "const": true } } },
+      "then": { "properties": { "pid": { "type": "integer" } } },
+      "else": { "properties": { "pid": { "type": "null" } } }
+    }
+  ]
+}

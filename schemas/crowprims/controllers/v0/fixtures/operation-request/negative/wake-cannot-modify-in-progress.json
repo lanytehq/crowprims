@@ -1,0 +1,27 @@
+{
+  "contract": "crowprims/controllers/operation-request/v0",
+  "request_id": "fixture-req-queue-01",
+  "attachment_id": "fixture-att-codex-uds-01",
+  "attachment_generation": 2,
+  "target_id": "<ID_4>",
+  "operation": "modify-in-progress-turn",
+  "origin": "signal-wake",
+  "authorization": {
+    "claim_id": "fixture-claim-02",
+    "delivery_id": "fixture-delivery-02",
+    "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attachment_generation": 2,
+    "durable_fence_committed": true,
+    "operation_grant": "modify-in-progress-turn"
+  },
+  "precondition": {
+    "requires_verified_idle": false,
+    "observed_target_state": "in-progress"
+  },
+  "input": {
+    "client_correlation_id": "fixture-corr-02",
+    "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "text_bytes": 128,
+    "interrupt_turn_id": null
+  }
+}

@@ -1,0 +1,36 @@
+[package]
+name = "crowprims-controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Contract and feature-gated native protocol adapters for owned coding-harness attachments"
+
+[features]
+default = []
+codex-app-server = ["dep:serde", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:time"]
+acp = ["dep:serde", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:time"]
+opencode-http = ["dep:serde", "dep:serde_json", "dep:sha2", "dep:sysprims-proc", "dep:thiserror", "dep:time"]
+claude-stream-json = ["dep:serde", "dep:serde_json", "dep:sha2", "dep:thiserror", "dep:time"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+sysprims-proc = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+
+[dev-dependencies]
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

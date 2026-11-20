@@ -1,0 +1,2143 @@
+{
+  "source_build": "opencode v2.2.5",
+  "executable_sha256": "abe4d88594bffb12b364375b8a6732d2d1f7a977195ed1a35c5c76f8e89c9e0e",
+  "openapi_version": "3.1.0",
+  "info": {
+    "title": "opencode HttpApi",
+    "version": "0.0.1",
+    "description": "Experimental HttpApi surface for selected instance routes."
+  },
+  "raw_bytes": 350880,
+  "raw_sha256": "f5c4571bf7e9afc22a440875a746f593f988c4c31bf824f602601c04b20e6c8e",
+  "path_count": 138,
+  "schema_component_count": 363,
+  "event_types": [
+    "location.shutdown",
+    "models-dev.refreshed",
+    "credential.updated",
+    "credential.switched",
+    "integration.updated",
+    "provider.updated",
+    "model.updated",
+    "agent.updated",
+    "session.created",
+    "session.agent.selected",
+    "session.model.selected",
+    "session.moved",
+    "session.renamed",
+    "session.metadata.updated",
+    "session.permissions",
+    "session.viewed",
+    "session.archived",
+    "session.unarchived",
+    "session.usage.updated",
+    "session.deleted",
+    "session.forked",
+    "session.inbox.delivered",
+    "session.inbox.enqueued",
+    "session.inbox.cancelled",
+    "session.inbox.delivery.changed",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "session.instructions.updated",
+    "session.synthetic",
+    "session.skill.activated",
+    "session.shell.started",
+    "session.shell.ended",
+    "session.step.started",
+    "session.step.streamed",
+    "session.step.ended",
+    "session.step.failed",
+    "session.text.started",
+    "session.text.delta",
+    "session.text.ended",
+    "session.reasoning.started",
+    "session.reasoning.delta",
+    "session.reasoning.ended",
+    "session.tool.input.started",
+    "session.tool.input.delta",
+    "session.tool.input.ended",
+    "session.tool.called",
+    "session.tool.progress",
+    "session.tool.success",
+    "session.tool.failed",
+    "session.retry.scheduled",
+    "session.compaction.started",
+    "session.compaction.delta",
+    "session.compaction.ended",
+    "session.compaction.failed",
+    "session.revert.staged",
+    "session.revert.cleared",
+    "session.revert.committed",
+    "filesystem.changed",
+    "reference.updated",
+    "permission.asked",
+    "permission.replied",
+    "plugin.updated",
+    "project.updated",
+    "worktree.updated",
+    "worktree.resolved",
+    "command.updated",
+    "config.updated",
+    "skill.updated",
+    "pty.created",
+    "pty.updated",
+    "pty.exited",
+    "pty.deleted",
+    "persistent-pty.added",
+    "persistent-pty.removed",
+    "persistent-pty.updated",
+    "shell.created",
+    "shell.exited",
+    "shell.deleted",
+    "form.created",
+    "form.replied",
+    "form.cancelled",
+    "websearch.updated",
+    "artifact.updated",
+    "session.status",
+    "session.idle",
+    "tui.prompt.append",
+    "tui.command.execute",
+    "tui.toast.show",
+    "tui.session.select",
+    "installation.updated",
+    "installation.update-available",
+    "vcs.branch.updated",
+    "mcp.status.changed",
+    "mcp.resources.changed"
+  ],
+  "controller_relevant_schemas": {
+    "Session.Inbox.Delivery": {
+      "type": "string",
+      "enum": [
+        "steer",
+        "queue"
+      ]
+    },
+    "Session.Inbox.User": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/components/schemas/Session.Message.ID"
+        },
+        "sessionID": {
+          "$ref": "#/components/schemas/Session.ID"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": false
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "user"
+          ]
+        },
+        "payload": {
+          "$ref": "#/components/schemas/Session.Inbox.UserPayload"
+        },
+        "delivery": {
+          "$ref": "#/components/schemas/Session.Inbox.Delivery"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "time",
+        "type",
+        "payload",
+        "delivery"
+      ],
+      "additionalProperties": false
+    },
+    "SessionInterruptResponse": {
+      "type": "object",
+      "properties": {
+        "interrupted": {
+          "type": "boolean",
+          "description": "Whether an active execution owned by this OpenCode process was interrupted."
+        }
+      },
+      "required": [
+        "interrupted"
+      ],
+      "additionalProperties": false
+    },
+    "Permission.Reply": {
+      "type": "string",
+      "enum": [
+        "once",
+        "always",
+        "reject"
+      ]
+    },
+    "Permission.Request": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/components/schemas/Permission.ID"
+        },
+        "sessionID": {
+          "$ref": "#/components/schemas/Session.ID"
+        },
+        "action": {
+          "type": "string"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "save": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "source": {
+          "$ref": "#/components/schemas/Permission.Source"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "action",
+        "resources"
+      ],
+      "additionalProperties": false
+    },
+    "Session.Message.Idle": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/components/schemas/Session.Message.ID"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": false
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "idle"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "error": {
+          "$ref": "#/components/schemas/Session.StructuredError"
+        }
+      },
+      "required": [
+        "id",
+        "time",
+        "type",
+        "outcome"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "paths": {
+    "/api/agent": {
+      "get": {
+        "operationId": "agent.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/agent/{agentID}": {
+      "get": {
+        "operationId": "agent.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/command": {
+      "get": {
+        "operationId": "command.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/config": {
+      "get": {
+        "operationId": "config.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/config/shell": {
+      "get": {
+        "operationId": "config.shells",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/credential": {
+      "get": {
+        "operationId": "credential.list",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      },
+      "post": {
+        "operationId": "credential.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "409"
+        ]
+      }
+    },
+    "/api/credential/{credentialID}": {
+      "delete": {
+        "operationId": "credential.remove",
+        "responses": [
+          "204",
+          "400",
+          "401"
+        ]
+      },
+      "patch": {
+        "operationId": "credential.update",
+        "responses": [
+          "204",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/credential/{credentialID}/activate": {
+      "post": {
+        "operationId": "credential.activate",
+        "responses": [
+          "204",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/debug/heap-dump": {
+      "post": {
+        "operationId": "debug.heapDump",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "500"
+        ]
+      }
+    },
+    "/api/debug/location": {
+      "delete": {
+        "operationId": "debug.location.evict",
+        "responses": [
+          "204",
+          "400",
+          "401"
+        ]
+      },
+      "get": {
+        "operationId": "debug.location.list",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/event": {
+      "get": {
+        "operationId": "event.subscribe",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/experimental/artifacts": {
+      "get": {
+        "operationId": "experimental.artifacts.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      },
+      "post": {
+        "operationId": "experimental.artifacts.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/artifacts/providers": {
+      "get": {
+        "operationId": "experimental.artifacts.providers",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/artifacts/{artifactID}": {
+      "delete": {
+        "operationId": "experimental.artifacts.delete",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      },
+      "get": {
+        "operationId": "experimental.artifacts.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      },
+      "patch": {
+        "operationId": "experimental.artifacts.update",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/artifacts/{artifactID}/view/*": {
+      "get": {
+        "operationId": "experimental.artifacts.view",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/client-mcp": {
+      "get": {
+        "operationId": "experimental.mcp.client",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/client-mcp/token": {
+      "post": {
+        "operationId": "experimental.mcp.client.token",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/config": {
+      "patch": {
+        "operationId": "experimental.config.update",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/fs/watch": {
+      "delete": {
+        "operationId": "experimental.fs.unwatch",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "experimental.fs.watch",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/fs/write": {
+      "post": {
+        "operationId": "experimental.fs.write",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/generate": {
+      "post": {
+        "operationId": "experimental.generate.textLegacy",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "422",
+          "502",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/generate/decisions": {
+      "post": {
+        "operationId": "experimental.generate.decisions",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "422",
+          "502",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/generate/image": {
+      "post": {
+        "operationId": "experimental.generate.image",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "422",
+          "502",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/generate/text": {
+      "post": {
+        "operationId": "experimental.generate.text",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "422",
+          "502",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/integration/wellknown": {
+      "post": {
+        "operationId": "experimental.integration.wellknown.add",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}": {
+      "delete": {
+        "operationId": "experimental.mcp.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "put": {
+        "operationId": "experimental.mcp.add",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}/connect": {
+      "post": {
+        "operationId": "experimental.mcp.connect",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}/disconnect": {
+      "post": {
+        "operationId": "experimental.mcp.disconnect",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/media/{hash}": {
+      "get": {
+        "operationId": "experimental.media.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/migration/v1": {
+      "get": {
+        "operationId": "experimental.migration.v1.status",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/handoff": {
+      "post": {
+        "operationId": "experimental.persistentPty.handoff",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/shutdown": {
+      "post": {
+        "operationId": "experimental.persistentPty.shutdown",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/{ptyID}": {
+      "delete": {
+        "operationId": "experimental.persistentPty.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      },
+      "get": {
+        "operationId": "experimental.persistentPty.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      },
+      "put": {
+        "operationId": "experimental.persistentPty.update",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "501",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/{ptyID}/connect": {
+      "get": {
+        "operationId": "experimental.persistentPty.connect",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/{ptyID}/connect-token": {
+      "post": {
+        "operationId": "experimental.persistentPty.connectToken",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/persistent-pty/{ptyID}/snapshot": {
+      "get": {
+        "operationId": "experimental.persistentPty.snapshot",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/schedule": {
+      "get": {
+        "operationId": "experimental.schedule.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "experimental.schedule.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/schedule/{scheduleID}": {
+      "delete": {
+        "operationId": "experimental.schedule.delete",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "experimental.schedule.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/schedule/{scheduleID}/pause": {
+      "post": {
+        "operationId": "experimental.schedule.pause",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/schedule/{scheduleID}/resume": {
+      "post": {
+        "operationId": "experimental.schedule.resume",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/session/import": {
+      "post": {
+        "operationId": "experimental.session.import",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/experimental/session/stats": {
+      "get": {
+        "operationId": "experimental.session.stats",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/export": {
+      "get": {
+        "operationId": "experimental.session.export",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/instructions/entries": {
+      "get": {
+        "operationId": "experimental.session.instructions.entry.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/instructions/entries/{key}": {
+      "delete": {
+        "operationId": "experimental.session.instructions.entry.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "put": {
+        "operationId": "experimental.session.instructions.entry.put",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "413"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/log": {
+      "get": {
+        "operationId": "experimental.session.log",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/skill": {
+      "post": {
+        "operationId": "experimental.session.skill",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/terminal": {
+      "get": {
+        "operationId": "experimental.persistentPty.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "503"
+        ]
+      },
+      "post": {
+        "operationId": "experimental.persistentPty.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/terminal/read": {
+      "get": {
+        "operationId": "experimental.persistentPty.read",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/session/{sessionID}/wait": {
+      "post": {
+        "operationId": "experimental.session.wait",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/usage/limits": {
+      "get": {
+        "operationId": "experimental.usage.limits",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/voice/models": {
+      "get": {
+        "operationId": "experimental.voice.models",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/experimental/voice/session": {
+      "post": {
+        "operationId": "experimental.voice.session",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/form": {
+      "get": {
+        "operationId": "form.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/fs/find": {
+      "get": {
+        "operationId": "fs.find",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/fs/list": {
+      "get": {
+        "operationId": "fs.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/fs/read/*": {
+      "get": {
+        "operationId": "fs.read",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/info": {
+      "get": {
+        "operationId": "server.info",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/integration": {
+      "get": {
+        "operationId": "integration.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}": {
+      "get": {
+        "operationId": "integration.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/command": {
+      "post": {
+        "operationId": "integration.command.connect",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/command/{attemptID}": {
+      "delete": {
+        "operationId": "integration.command.cancel",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "integration.command.status",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/external": {
+      "post": {
+        "operationId": "integration.connect.external",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/key": {
+      "post": {
+        "operationId": "integration.connect.key",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/oauth": {
+      "post": {
+        "operationId": "integration.oauth.connect",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/oauth/{attemptID}": {
+      "delete": {
+        "operationId": "integration.oauth.cancel",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "integration.oauth.status",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/integration/{integrationID}/connect/oauth/{attemptID}/complete": {
+      "post": {
+        "operationId": "integration.oauth.complete",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/location": {
+      "get": {
+        "operationId": "location.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/location/reload": {
+      "post": {
+        "operationId": "location.reload",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "503"
+        ]
+      }
+    },
+    "/api/mcp": {
+      "get": {
+        "operationId": "mcp.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/mcp/resource": {
+      "get": {
+        "operationId": "mcp.resource.catalog",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/model": {
+      "get": {
+        "operationId": "model.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/model/default": {
+      "get": {
+        "operationId": "model.default",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/pair": {
+      "post": {
+        "operationId": "server.pair",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/permission/request": {
+      "get": {
+        "operationId": "permission.request.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/permission/saved": {
+      "get": {
+        "operationId": "permission.saved.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/permission/saved/{id}": {
+      "delete": {
+        "operationId": "permission.saved.remove",
+        "responses": [
+          "204",
+          "400",
+          "401"
+        ]
+      },
+      "patch": {
+        "operationId": "permission.saved.update",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/plugin": {
+      "get": {
+        "operationId": "plugin.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/plugin/check": {
+      "post": {
+        "operationId": "plugin.check",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/plugin/gui": {
+      "get": {
+        "operationId": "plugin.gui",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/plugin/update": {
+      "post": {
+        "operationId": "plugin.update",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/project": {
+      "get": {
+        "operationId": "project.list",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/project/{projectID}": {
+      "patch": {
+        "operationId": "project.update",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/provider": {
+      "get": {
+        "operationId": "provider.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/provider/{providerID}": {
+      "get": {
+        "operationId": "provider.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/pty": {
+      "get": {
+        "operationId": "pty.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "pty.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/pty/{ptyID}": {
+      "delete": {
+        "operationId": "pty.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "pty.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "put": {
+        "operationId": "pty.update",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/pty/{ptyID}/connect": {
+      "get": {
+        "operationId": "pty.connect",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/pty/{ptyID}/connect-token": {
+      "post": {
+        "operationId": "pty.connect.token",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404"
+        ]
+      }
+    },
+    "/api/reference": {
+      "get": {
+        "operationId": "reference.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/rpc/{rpcID}/{method}": {
+      "post": {
+        "operationId": "rpc.call",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/session": {
+      "get": {
+        "operationId": "session.list",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      },
+      "post": {
+        "operationId": "session.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/active": {
+      "get": {
+        "operationId": "session.active",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    },
+    "/api/session/{sessionID}": {
+      "delete": {
+        "operationId": "session.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "session.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "patch": {
+        "operationId": "session.update",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/agent": {
+      "post": {
+        "operationId": "session.switchAgent",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/background": {
+      "post": {
+        "operationId": "session.background",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/command": {
+      "post": {
+        "operationId": "session.command",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/compact": {
+      "post": {
+        "operationId": "session.compact",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/context": {
+      "get": {
+        "operationId": "session.context",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/diff": {
+      "get": {
+        "operationId": "session.diff",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/environment": {
+      "put": {
+        "operationId": "session.environment",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/fork": {
+      "post": {
+        "operationId": "session.fork",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/form": {
+      "get": {
+        "operationId": "session.form.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "session.form.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/form/{formID}": {
+      "delete": {
+        "operationId": "session.form.cancel",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      },
+      "get": {
+        "operationId": "session.form.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/form/{formID}/reply": {
+      "post": {
+        "operationId": "session.form.reply",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/generate": {
+      "post": {
+        "operationId": "session.generate",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/inbox": {
+      "get": {
+        "operationId": "session.inbox.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/inbox/{inboxID}": {
+      "delete": {
+        "operationId": "session.inbox.cancel",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "patch": {
+        "operationId": "session.inbox.update",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/interrupt": {
+      "post": {
+        "operationId": "session.interrupt",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/message": {
+      "get": {
+        "operationId": "session.message.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/message/{messageID}": {
+      "get": {
+        "operationId": "session.message.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/model": {
+      "post": {
+        "operationId": "session.switchModel",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/move": {
+      "post": {
+        "operationId": "session.move",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/permission": {
+      "get": {
+        "operationId": "session.permission.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "session.permission.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/permission/{requestID}": {
+      "get": {
+        "operationId": "session.permission.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/permission/{requestID}/reply": {
+      "post": {
+        "operationId": "session.permission.reply",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/prompt": {
+      "post": {
+        "operationId": "session.prompt",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/revert": {
+      "delete": {
+        "operationId": "session.revert.clear",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/revert/commit": {
+      "post": {
+        "operationId": "session.revert.commit",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/revert/stage": {
+      "post": {
+        "operationId": "session.revert.stage",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409",
+          "500"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/shell": {
+      "post": {
+        "operationId": "session.shell",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/synthetic": {
+      "post": {
+        "operationId": "session.synthetic",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "409"
+        ]
+      }
+    },
+    "/api/session/{sessionID}/view": {
+      "post": {
+        "operationId": "session.view",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/shell": {
+      "get": {
+        "operationId": "shell.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "shell.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/shell/{id}": {
+      "delete": {
+        "operationId": "shell.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "shell.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/shell/{id}/output": {
+      "get": {
+        "operationId": "shell.output",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/skill": {
+      "get": {
+        "operationId": "skill.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/vcs": {
+      "get": {
+        "operationId": "vcs.get",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/vcs/base": {
+      "get": {
+        "operationId": "vcs.base",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/vcs/branch": {
+      "get": {
+        "operationId": "vcs.branch.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/vcs/diff": {
+      "get": {
+        "operationId": "vcs.diff",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/vcs/init": {
+      "post": {
+        "operationId": "vcs.init",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404",
+          "409",
+          "501",
+          "503"
+        ]
+      }
+    },
+    "/api/vcs/status": {
+      "get": {
+        "operationId": "vcs.status",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/websearch": {
+      "post": {
+        "operationId": "websearch.query",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/websearch/provider": {
+      "get": {
+        "operationId": "websearch.providers",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404",
+          "503"
+        ]
+      }
+    },
+    "/api/worktree": {
+      "delete": {
+        "operationId": "worktree.remove",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "get": {
+        "operationId": "worktree.list",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      },
+      "post": {
+        "operationId": "worktree.create",
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/api/worktree/refresh": {
+      "post": {
+        "operationId": "worktree.refresh",
+        "responses": [
+          "204",
+          "400",
+          "401",
+          "404"
+        ]
+      }
+    },
+    "/auth/connect/{code}": {
+      "get": {
+        "operationId": "server.connect",
+        "responses": [
+          "200",
+          "400",
+          "401"
+        ]
+      }
+    }
+  }
+}

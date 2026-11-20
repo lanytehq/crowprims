@@ -1,0 +1,55 @@
+{
+  "cell": "B4",
+  "adapter_id": "claude-code-stream-json-stdio",
+  "harness": "claude-code",
+  "runtime_version_pin": "2.1.318 (Claude Code)",
+  "dialect_pin": "claude-stream-json-2.1.318",
+  "measured_runtime_executable_sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+  "negative_drift_probe_executable_sha256": "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd",
+  "negative_drift_probe_result": {
+    "adapter_confidence": "drift-or-stale",
+    "outcome": "not-sent",
+    "reason_code": "experimental-surface-disabled-pre-io",
+    "native_io_performed": false
+  },
+  "platform": "aarch64-apple-darwin",
+  "seat_class": "headless",
+  "control_surface": "session-api",
+  "transport": "stdio",
+  "exclusive_writer": true,
+  "adapter_confidence": "qualified",
+  "capability_rows": {
+    "transport_receives": "observed",
+    "idle_starts_turn": "observed",
+    "busy_queues_or_defers": "unsupported",
+    "restarted_recovers": "unsupported",
+    "live_ui_surfaces": "unsupported"
+  },
+  "exposed_action_classes": [3, 4],
+  "operations_verified": {
+    "start_turn": "observed",
+    "queue_turn": "unsupported",
+    "modify_in_progress_turn": "unsupported",
+    "interrupt": "observed",
+    "reconcile_target_state": "unsupported",
+    "rejoin_owned_attachment": "unsupported"
+  },
+  "live_run_metrics": {
+    "turns_completed": 2,
+    "turns_interrupted": 1,
+    "callbacks_recorded": 1,
+    "confirmed_denials": 1,
+    "reader_thread_joined": true,
+    "content_retained": false,
+    "credentials_retained": false,
+    "orphan_processes_remaining": 0
+  },
+  "evidence_references": [
+    "docs/evidence/qualification/b1-b4-matrix.md",
+    "docs/evidence/claude-code-stream-json-stdio/README.md",
+    "crates/crowprims-controllers/src/claude.rs",
+    "crates/crowprims-controllers/tests/claude_client.rs",
+    "crates/crowprims-controllers/tests/qualification_residuals.rs",
+    "crates/crowprims-controllers/tests/live_b1_b4_qualification.rs"
+  ]
+}

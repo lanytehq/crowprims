@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/recovery-observation-report.schema.json",
+  "title": "Targeted Recovery Observation Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "observed_from", "observed_through", "record", "work"],
+  "properties": {
+    "contract": { "const": "crowprims/recovery-observation-report/v0" },
+    "observed_from": { "type": "string", "format": "date-time" },
+    "observed_through": { "type": "string", "format": "date-time" },
+    "record": { "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json" },
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries_visited", "metadata_reads", "metadata_bytes_read", "report_bytes"],
+      "properties": {
+        "entries_visited": { "const": 0 },
+        "metadata_reads": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "metadata_bytes_read": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+        "report_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576 }
+      }
+    }
+  }
+}

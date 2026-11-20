@@ -1,0 +1,56 @@
+{
+  "cell": "B2",
+  "adapter_id": "opencode-http-v2-serve",
+  "harness": "opencode",
+  "runtime_version_pin": "opencode v2.2.5",
+  "dialect_pin": "opencode-http-v2-2.2.5",
+  "measured_runtime_executable_sha256": "abe4d88594bffb12b364375b8a6732d2d1f7a977195ed1a35c5c76f8e89c9e0e",
+  "negative_drift_probe_executable_sha256": "90e4d03597b03d2051b65b4d793467764e55bacd8e22bf4824479c7233ea0e15",
+  "negative_drift_probe_result": {
+    "adapter_confidence": "drift-or-stale",
+    "outcome": "not-sent",
+    "reason_code": "experimental-surface-disabled-pre-io",
+    "native_io_performed": false
+  },
+  "platform": "aarch64-apple-darwin",
+  "seat_class": "headless",
+  "control_surface": "session-api",
+  "transport": "tcp",
+  "exclusive_writer": true,
+  "adapter_confidence": "qualified",
+  "capability_rows": {
+    "transport_receives": "observed",
+    "idle_starts_turn": "observed",
+    "busy_queues_or_defers": "unsupported",
+    "restarted_recovers": "observed",
+    "live_ui_surfaces": "unsupported"
+  },
+  "exposed_action_classes": [3, 4],
+  "operations_verified": {
+    "start_turn": "observed",
+    "queue_turn": "unsupported",
+    "modify_in_progress_turn": "unsupported",
+    "interrupt": "observed",
+    "reconcile_target_state": "observed",
+    "rejoin_owned_attachment": "unsupported"
+  },
+  "live_run_metrics": {
+    "listener_pid_and_start_time_verified": true,
+    "turns_completed": 2,
+    "turns_interrupted": 1,
+    "callbacks_recorded": 1,
+    "confirmed_denials": 1,
+    "sse_reader_joined": true,
+    "content_retained": false,
+    "credentials_retained": false,
+    "orphan_processes_remaining": 0
+  },
+  "evidence_references": [
+    "docs/evidence/qualification/b1-b4-matrix.md",
+    "docs/evidence/opencode-http-v2-serve/README.md",
+    "crates/crowprims-controllers/src/opencode.rs",
+    "crates/crowprims-controllers/tests/opencode_client.rs",
+    "crates/crowprims-controllers/tests/qualification_residuals.rs",
+    "crates/crowprims-controllers/tests/live_b1_b4_qualification.rs"
+  ]
+}

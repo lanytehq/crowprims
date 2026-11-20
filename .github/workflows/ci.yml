@@ -1,0 +1,161 @@
+# crowprims CI
+#
+# Not one required 5-wide PR gate. The required gate is `fast` on
+# ubuntu-latest. Hosted smokes are three cells on every push/PR.
+# arm64 labs are two more cells, same-repo only, not required.
+# Fork PRs therefore see three native smokes, not five.
+#
+# Hosted (every push/PR; no cross, no musl, no macOS Intel,
+# no per-job toolchain install for format):
+#   ubuntu-latest              x86_64-unknown-linux-gnu
+#   macos-15                   aarch64-apple-darwin
+#   windows-latest             x86_64-pc-windows-msvc
+# arm64 labs (same-repo only):
+#   ubuntu-latest-arm64-s      aarch64-unknown-linux-gnu
+#   windows-latest-arm64-s     aarch64-pc-windows-msvc
+#
+# platform-smoke-arm64 is same-repo only and is not a required gate.
+# Custom labels are declared in .github/actionlint.yaml (lint only;
+# that file does not deploy a runner).
+#
+# rustc is workspace MSRV 1.89.0.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  format:
+    name: format
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.10
+      options: --user root
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # No cargo/rustc in this image: formatting is checked by `fast`
+      # with the rustfmt component. This job is actionlint only.
+      - name: actionlint
+        run: actionlint -color
+
+  fast:
+    name: fast
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: 1.89.0
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Release demo
+        run: make demo-release
+
+  platform-smoke-hosted:
+    name: platform-smoke-hosted (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: 1.89.0
+          components: clippy
+
+      - name: Verify native host
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | awk '/^host:/{print $2}')
+          test "$host" = "${{ matrix.target }}"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  # Same-repo only. Not a required PR gate. Fork PRs skip these cells.
+  platform-smoke-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: platform-smoke-arm64 (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest-arm64-s
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-latest-arm64-s
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: 1.89.0
+          components: clippy
+
+      - name: Verify native host
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | awk '/^host:/{print $2}')
+          test "$host" = "${{ matrix.target }}"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked

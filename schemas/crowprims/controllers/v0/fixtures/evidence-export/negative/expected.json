@@ -1,0 +1,10 @@
+{
+  "credentials-retained-true.json": {
+    "keyword": "const",
+    "mentions": "credentials_retained"
+  },
+  "non-fixture-scenario-id.json": {
+    "keyword": "pattern",
+    "mentions": "scenario_id"
+  }
+}

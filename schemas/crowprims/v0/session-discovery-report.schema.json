@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/session-discovery-report.schema.json",
+  "title": "Harness Session Discovery Report",
+  "description": "A bounded discovery result containing normalized session observations, the drivers that ran, and content-free diagnostics.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "sessions", "drivers", "warnings", "observed_at", "sessions_truncated", "warnings_truncated"],
+  "properties": {
+    "contract": { "const": "crowprims/session-discovery-report/v0" },
+    "sessions": {
+      "type": "array",
+      "items": { "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json" }
+    },
+    "drivers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "harness",
+          "driver_version",
+          "source_format",
+          "tested_harness_versions",
+          "priority"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+          "driver_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "source_format": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "tested_harness_versions": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 65535 }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["driver", "code", "message"],
+        "properties": {
+          "driver": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "code": {
+            "description": "Machine-readable reason the result is incomplete. Closed set: caller-bound truncation is reported through sessions_truncated / warnings_truncated, never through this enum.",
+            "enum": [
+              "source_missing",
+              "source_unreadable",
+              "source_changed_during_read",
+              "source_partially_enumerated",
+              "record_excluded_invalid_timestamp",
+              "source_refused_unsafe"
+            ]
+          },
+          "message": { "type": "string", "minLength": 1, "maxLength": 8192 }
+        }
+      }
+    },
+    "observed_at": {
+      "description": "UTC time of the process-evidence snapshot and discovery operation.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessions_truncated": {
+      "description": "True only when an applicable session-count bound prevented candidate records from being returned.",
+      "type": "boolean"
+    },
+    "warnings_truncated": {
+      "description": "True only when the caller warning-count bound cut the warning list. Caller-bound truncation is reported by flags, never by a warning code.",
+      "type": "boolean"
+    }
+  }
+}

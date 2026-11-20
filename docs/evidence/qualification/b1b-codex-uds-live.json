@@ -1,0 +1,61 @@
+{
+  "cell": "B1b",
+  "adapter_id": "codex-app-server-uds",
+  "harness": "codex",
+  "runtime_version_pin": "codex-cli 0.166.0",
+  "dialect_pin": "codex-app-server-0.166.0-uds-websocket",
+  "measured_runtime_executable_sha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+  "negative_drift_probe_executable_sha256": "a45099154d7fb4a5ed8a56f40966a95deb938e508bab23e6985035c709e9a85a",
+  "negative_drift_probe_result": {
+    "adapter_confidence": "drift-or-stale",
+    "outcome": "not-sent",
+    "reason_code": "experimental-surface-disabled-pre-io",
+    "native_io_performed": false
+  },
+  "platform": "aarch64-apple-darwin",
+  "seat_class": "live",
+  "control_surface": "session-api",
+  "transport": "unix-socket",
+  "exclusive_writer": false,
+  "surface_stability": "experimental",
+  "adapter_confidence": "qualified",
+  "capability_rows": {
+    "transport_receives": "observed",
+    "idle_starts_turn": "unsupported",
+    "busy_queues_or_defers": "observed",
+    "restarted_recovers": "observed",
+    "live_ui_surfaces": "observed"
+  },
+  "exposed_action_classes": [3, 4],
+  "operations_verified": {
+    "start_turn": "unsupported",
+    "queue_turn": "observed",
+    "modify_in_progress_turn": "unsupported",
+    "interrupt": "unexercised",
+    "reconcile_target_state": "observed",
+    "rejoin_owned_attachment": "unexercised"
+  },
+  "live_run_metrics": {
+    "remote_control_disabled_verified": true,
+    "start_turn_refused_pre_io": true,
+    "queued_turns_drained_on_shared_daemon": 2,
+    "primary_seat_completed_turns_observed": 2,
+    "interactive_tui_window_verification": "observed",
+    "rollout_escalated_exec_verified": true,
+    "human_tui_approval_verified": true,
+    "human_tui_approval_basis": "rollout-escalated-exec-and-operator-tui-attestation",
+    "dedup_refused_after_reconcile": true,
+    "controller_callbacks_emitted": 0,
+    "content_retained": false,
+    "credentials_retained": false,
+    "orphan_processes_remaining": 0
+  },
+  "evidence_references": [
+    "docs/evidence/qualification/b1-b4-matrix.md",
+    "crates/crowprims-controllers/src/codex_app_server.rs",
+    "crates/crowprims-controllers/src/ws_uds.rs",
+    "crates/crowprims-controllers/tests/codex_app_server_client.rs",
+    "crates/crowprims-controllers/tests/qualification_residuals.rs",
+    "crates/crowprims-controllers/tests/live_b1_b4_qualification.rs"
+  ]
+}

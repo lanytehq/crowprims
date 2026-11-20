@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/capability-report.schema.json",
+  "title": "Controller Adapter Capability and Categorical Confidence Report",
+  "description": "Reports exact adapter revision, protocol pin, runtime version pin, transport, surface stability, and categorical confidence from the pinned 3leaps/crucible v0.2.7 vocabulary.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "adapter_id",
+    "adapter_revision",
+    "harness",
+    "protocol_pin",
+    "runtime_version_pin",
+    "runtime_executable_sha256",
+    "seat_class",
+    "control_surface",
+    "transport",
+    "adapter_confidence",
+    "surface_stability",
+    "exposed_action_classes",
+    "correlation_semantics",
+    "operations"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/capability-report/v0"
+    },
+    "adapter_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "adapter_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "harness": {
+      "enum": ["claude-code", "codex", "grok", "opencode"]
+    },
+    "protocol_pin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "runtime_version_pin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "runtime_executable_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "seat_class": {
+      "$ref": "#/$defs/agent_seat_class"
+    },
+    "control_surface": {
+      "$ref": "#/$defs/agent_control_surface"
+    },
+    "transport": {
+      "$ref": "#/$defs/agent_transport"
+    },
+    "adapter_confidence": {
+      "$ref": "#/$defs/agent_adapter_confidence"
+    },
+    "surface_stability": {
+      "enum": ["stable", "experimental"]
+    },
+    "exposed_action_classes": {
+      "type": "array",
+      "const": [3, 4]
+    },
+    "correlation_semantics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "envelope_kind",
+        "server_side_deduplication",
+        "requires_list_reconciliation",
+        "turn_completion_signal"
+      ],
+      "properties": {
+        "envelope_kind": {
+          "enum": [
+            "codex-app-server-ndjson",
+            "codex-app-server-uds-websocket",
+            "acp-jsonrpc-2.0",
+            "opencode-http-v2",
+            "claude-stream-json"
+          ]
+        },
+        "server_side_deduplication": {
+          "type": "boolean"
+        },
+        "requires_list_reconciliation": {
+          "type": "boolean"
+        },
+        "turn_completion_signal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "operations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start_turn",
+        "queue_turn",
+        "modify_in_progress_turn",
+        "interrupt",
+        "reconcile_target_state",
+        "rejoin_owned_attachment"
+      ],
+      "properties": {
+        "start_turn": { "$ref": "#/$defs/operation_descriptor" },
+        "queue_turn": { "$ref": "#/$defs/operation_descriptor" },
+        "modify_in_progress_turn": { "$ref": "#/$defs/operation_descriptor" },
+        "interrupt": { "$ref": "#/$defs/operation_descriptor" },
+        "reconcile_target_state": { "$ref": "#/$defs/operation_descriptor" },
+        "rejoin_owned_attachment": { "$ref": "#/$defs/operation_descriptor" }
+      }
+    }
+  },
+  "$defs": {
+    "agent_seat_class": {
+      "enum": ["live", "headless", "hosted"]
+    },
+    "agent_control_surface": {
+      "enum": [
+        "invocation",
+        "session-api",
+        "embedded-api"
+      ]
+    },
+    "agent_transport": {
+      "enum": [
+        "stdio",
+        "unix-socket",
+        "named-pipe",
+        "tcp",
+        "in-process"
+      ]
+    },
+    "agent_adapter_confidence": {
+      "enum": [
+        "unknown",
+        "never-qualified",
+        "known-broken",
+        "drift-or-stale",
+        "untested-no-drift",
+        "qualified"
+      ]
+    },
+    "operation_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "supported",
+        "native_method",
+        "surface_stability",
+        "confidence"
+      ],
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "native_method": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128,
+          "not": {
+            "type": "string",
+            "pattern": "(^|\\+|\\s)(turn/steer|command/exec|thread/shellCommand|config/batchWrite|config/value/write)(\\+|\\s|$)"
+          }
+        },
+        "surface_stability": {
+          "enum": ["stable", "experimental", "not-supported"]
+        },
+        "confidence": {
+          "$ref": "#/$defs/agent_adapter_confidence"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "supported": { "const": true } }
+          },
+          "then": {
+            "properties": {
+              "native_method": { "type": "string" },
+              "surface_stability": { "enum": ["stable", "experimental"] }
+            }
+          },
+          "else": {
+            "properties": {
+              "native_method": { "type": "null" },
+              "surface_stability": { "const": "not-supported" }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "seat_class": { "const": "live" } }
+      },
+      "then": {
+        "properties": {
+          "operations": {
+            "properties": {
+              "start_turn": {
+                "properties": {
+                  "supported": { "const": false }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

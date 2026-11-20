@@ -1,0 +1,39 @@
+{
+  "contract": "crowprims/recovery-census-report/v0",
+  "observed_from": "2026-09-17T12:00:00Z",
+  "observed_through": "2026-09-17T12:00:01Z",
+  "sessions": [],
+  "coverage": [
+    {
+      "harness": "codex",
+      "driver": "codex-jsonl-v1",
+      "requested": true,
+      "executed": true,
+      "complete": false,
+      "allocated": {
+        "entries": 1,
+        "metadata_reads": 1,
+        "candidates": 1,
+        "metadata_bytes": 1024
+      },
+      "entries_visited": 1,
+      "metadata_reads": 1,
+      "candidates_examined": 1,
+      "accepted_candidates": 0,
+      "returned_count": 0,
+      "metadata_bytes_read": 128,
+      "reasons": [
+        "entries_limit"
+      ],
+      "invalid_timestamps": 0,
+      "unknown_time_excluded": 0,
+      "unknown_time_included": 0
+    }
+  ],
+  "failures": [],
+  "matched_total": null,
+  "results_truncated": false,
+  "examination_complete": false,
+  "warnings_truncated": false,
+  "output_limits": []
+}

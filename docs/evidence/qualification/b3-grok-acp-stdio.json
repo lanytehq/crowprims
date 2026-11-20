@@ -1,0 +1,56 @@
+{
+  "cell": "B3",
+  "adapter_id": "grok-acp-stdio",
+  "harness": "grok",
+  "runtime_version_pin": "grok 1.0.78 (c40aa475b3fe) [alpha]",
+  "dialect_pin": "grok-acp-v1-schema-v1.26.0",
+  "measured_runtime_executable_sha256": "b9c30952eb0be0e1fbd73fb98591305df938f44d92896cc0bcadd44dfd3e950c",
+  "negative_drift_probe_executable_sha256": "883590123966c804edc1aa2e4c29c5a02bf27ee5bbf85c245a5c83f92b017ec6",
+  "negative_drift_probe_result": {
+    "adapter_confidence": "drift-or-stale",
+    "outcome": "not-sent",
+    "reason_code": "experimental-surface-disabled-pre-io",
+    "native_io_performed": false
+  },
+  "platform": "aarch64-apple-darwin",
+  "seat_class": "headless",
+  "control_surface": "session-api",
+  "transport": "stdio",
+  "exclusive_writer": true,
+  "adapter_confidence": "qualified",
+  "capability_rows": {
+    "transport_receives": "observed",
+    "idle_starts_turn": "observed",
+    "busy_queues_or_defers": "unsupported",
+    "restarted_recovers": "unsupported",
+    "live_ui_surfaces": "unsupported"
+  },
+  "exposed_action_classes": [3, 4],
+  "operations_verified": {
+    "start_turn": "observed",
+    "queue_turn": "unsupported",
+    "modify_in_progress_turn": "unsupported",
+    "interrupt": "observed",
+    "reconcile_target_state": "unsupported",
+    "rejoin_owned_attachment": "unsupported"
+  },
+  "live_run_metrics": {
+    "turns_completed": 2,
+    "turns_interrupted": 1,
+    "callbacks_recorded": 1,
+    "absent_handler_refused_callbacks": 1,
+    "observations_recorded": 32,
+    "reader_thread_joined": true,
+    "content_retained": false,
+    "credentials_retained": false,
+    "orphan_processes_remaining": 0
+  },
+  "evidence_references": [
+    "docs/evidence/qualification/b1-b4-matrix.md",
+    "docs/evidence/grok-acp-v1-stdio/README.md",
+    "crates/crowprims-controllers/src/acp.rs",
+    "crates/crowprims-controllers/tests/acp_client.rs",
+    "crates/crowprims-controllers/tests/qualification_residuals.rs",
+    "crates/crowprims-controllers/tests/live_b1_b4_qualification.rs"
+  ]
+}

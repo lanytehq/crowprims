@@ -1,0 +1,35 @@
+{
+  "dialect_id": "codex-app-server-0.166.0-uds-websocket",
+  "harness": "codex",
+  "runtime_version_pin": "codex-cli 0.166.0",
+  "runtime_executable_sha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+  "evidence_bundle_sha256": "7fcb85dd11a70394ca00cc046d6d89adabdb60e4f02ffbc7b030b316b4b20fb8",
+  "transport": "unix-socket",
+  "exclusive_writer_required": false,
+  "framing": "rfc6455-websocket-text-frames",
+  "envelope": "jsonrpc-shaped-without-jsonrpc-member",
+  "initialize_capabilities": {
+    "experimentalApi": true
+  },
+  "surface_stability": "experimental",
+  "required_precheck": {
+    "method": "remoteControl/status/read",
+    "expected_status": "disabled"
+  },
+  "supported_operations": {
+    "queue-turn": "thread/queue/add",
+    "interrupt": "turn/interrupt",
+    "reconcile-target-state": "thread/queue/list+thread/turns/list",
+    "rejoin-owned-attachment": "thread/resume"
+  },
+  "unsupported_operations": {
+    "start-turn": "non-exclusive-live-attach-toctou-unsafe"
+  },
+  "forbidden_methods": [
+    "turn/steer",
+    "command/exec",
+    "thread/shellCommand",
+    "config/batchWrite",
+    "config/value/write"
+  ]
+}

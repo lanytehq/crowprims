@@ -1,0 +1,14 @@
+{
+  "missing-deadline.json": {
+    "keyword": "required",
+    "mentions": "deadline_at"
+  },
+  "zero-attachment-generation.json": {
+    "keyword": "minimum",
+    "mentions": "attachment_generation"
+  },
+  "forbidden-refusal-method-rejected.json": {
+    "keyword": "not",
+    "mentions": "pinned_refusal_method"
+  }
+}

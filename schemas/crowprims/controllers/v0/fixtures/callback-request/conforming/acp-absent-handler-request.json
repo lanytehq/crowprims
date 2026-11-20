@@ -1,0 +1,15 @@
+{
+  "contract": "crowprims/controllers/callback-request/v0",
+  "callback_id": "fixture-cb-grok-acp-02",
+  "attachment_id": "fixture-att-grok-acp-01",
+  "attachment_generation": 1,
+  "turn_id": "<ID_31>",
+  "native_request_id": "acp-req-08",
+  "callback_kind": "file-permission",
+  "native_method": "session/request_permission",
+  "received_at": "2026-11-03T12:01:00Z",
+  "deadline_at": "2026-11-03T12:01:30Z",
+  "cancellation_token": "cancel-tok-fixture-02",
+  "handler_registered": false,
+  "pinned_refusal_method": "session/request_permission:reject"
+}

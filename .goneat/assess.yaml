@@ -1,0 +1,10 @@
+# goneat assessment configuration for the Rust workspace.
+version: 1
+lint:
+  github_actions:
+    actionlint:
+      enabled: true
+      paths:
+        - ".github/workflows/**/*.yml"
+        - ".github/workflows/**/*.yaml"
+      ignore: []

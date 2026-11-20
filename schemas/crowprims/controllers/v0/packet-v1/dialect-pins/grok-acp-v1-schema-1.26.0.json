@@ -1,0 +1,13 @@
+{
+  "dialect_id": "grok-acp-v1-schema-v1.26.0",
+  "harness": "grok",
+  "runtime_version_pin": "grok-cli 1.0.62",
+  "protocol_schema_pin": "acp-schema-v1.26.0",
+  "transport": "stdio",
+  "framing": "ndjson-jsonrpc-2.0",
+  "surface_stability": "stable",
+  "callback_methods": {
+    "permission_request": "session/request_permission",
+    "pinned_refusal": "session/request_permission:reject"
+  }
+}

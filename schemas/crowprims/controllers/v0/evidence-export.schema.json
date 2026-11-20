@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/evidence-export.schema.json",
+  "title": "Controller Test-Driver Seam Evidence Export",
+  "description": "Bounded, content-free scenario evidence exported through the controller test-driver seam for external wire-exerciser verification without importing controller logic or asking it for expected answers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "scenario_id",
+    "adapter_id",
+    "dialect_pin",
+    "attachment",
+    "requests_issued",
+    "outcomes_recorded",
+    "callbacks_recorded",
+    "observations_recorded",
+    "observation_events",
+    "coverage_gaps",
+    "content_retained",
+    "credentials_retained"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/evidence-export/v0"
+    },
+    "scenario_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^fixture-[a-z0-9-]+$"
+    },
+    "adapter_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "dialect_pin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attachment_id",
+        "attachment_generation",
+        "transport",
+        "exclusive_writer",
+        "target_id"
+      ],
+      "properties": {
+        "attachment_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "attachment_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "transport": {
+          "enum": ["stdio", "unix-socket", "named-pipe", "tcp", "in-process"]
+        },
+        "exclusive_writer": {
+          "type": "boolean"
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "requests_issued": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcomes_recorded": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id",
+          "operation",
+          "outcome",
+          "native_io_performed",
+          "reason_code",
+          "native_method",
+          "target_id",
+          "client_correlation_id"
+        ],
+        "properties": {
+          "request_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "operation": {
+            "enum": [
+              "start-turn",
+              "queue-turn",
+              "modify-in-progress-turn",
+              "interrupt",
+              "reconcile-target-state",
+              "rejoin-owned-attachment"
+            ]
+          },
+          "outcome": {
+            "enum": ["not-sent", "native-rejected", "accepted", "unknown"]
+          },
+          "native_io_performed": { "type": "boolean" },
+          "reason_code": {
+            "enum": [
+              "none",
+              "target-mismatch-pre-io",
+              "digest-mismatch-pre-io",
+              "generation-mismatch-pre-io",
+              "target-not-idle-pre-io",
+              "remote-control-active-pre-io",
+              "experimental-surface-disabled-pre-io",
+              "unreconciled-prior-unknown-pre-io",
+              "native-protocol-error",
+              "transport-timeout",
+              "disconnect-after-send",
+              "lost-acknowledgement",
+              "lost-host-class12-ack",
+              "unreconciled-in-progress-state"
+            ]
+          },
+          "native_method": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128,
+            "not": {
+              "type": "string",
+              "pattern": "(^|\\+|\\s)(turn/steer|command/exec|thread/shellCommand|config/batchWrite|config/value/write)(\\+|\\s|$)"
+            }
+          },
+          "target_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "client_correlation_id": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    "callbacks_recorded": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "callback_id",
+          "turn_id",
+          "native_request_id",
+          "resolution",
+          "native_io_performed",
+          "refusal_ack_status"
+        ],
+        "properties": {
+          "callback_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "turn_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "native_request_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "resolution": {
+            "enum": [
+              "host-approved",
+              "host-denied",
+              "absent-handler-refused",
+              "late-answer-rejected"
+            ]
+          },
+          "native_io_performed": { "type": "boolean" },
+          "refusal_ack_status": {
+            "enum": ["confirmed-denial", "unknown", "not-applicable"]
+          }
+        }
+      }
+    },
+    "observations_recorded": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "observation_events": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sequence",
+          "attribution",
+          "event_kind",
+          "native_method",
+          "thread_id",
+          "turn_id",
+          "proves_new_turn"
+        ],
+        "properties": {
+          "sequence": { "type": "integer", "minimum": 1 },
+          "attribution": {
+            "enum": ["attributed", "session-scoped-unattributed"]
+          },
+          "event_kind": {
+            "enum": [
+              "thread-started",
+              "thread-status-changed",
+              "turn-started",
+              "turn-completed",
+              "turn-interrupted",
+              "queue-item-added",
+              "queue-item-drained",
+              "item-lifecycle",
+              "mcp-startup-status",
+              "session-unsolicited",
+              "coverage-gap"
+            ]
+          },
+          "native_method": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "thread_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+          "turn_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+          "proves_new_turn": { "type": "boolean" }
+        }
+      }
+    },
+    "coverage_gaps": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "enum": [
+          "dropped-frames",
+          "unparsed-frame",
+          "unattributed-notification",
+          "eof-mid-turn",
+          "reconnect-window"
+        ]
+      }
+    },
+    "content_retained": {
+      "const": false
+    },
+    "credentials_retained": {
+      "const": false
+    }
+  }
+}

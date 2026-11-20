@@ -1,0 +1,32 @@
+[package]
+name = "crowprims-sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Pluggable, read-only coding-harness session discovery"
+
+[dependencies]
+glob.workspace = true
+libc.workspace = true
+percent-encoding.workspace = true
+walkdir.workspace = true
+rsfulmen.workspace = true
+rusqlite.workspace = true
+same-file.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysprims-proc.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+crowprims-testkit.workspace = true
+jsonschema.workspace = true
+
+[lints]
+workspace = true

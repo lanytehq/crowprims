@@ -1,0 +1,53 @@
+{
+  "contract": "crowprims/controllers/evidence-export/v0",
+  "scenario_id": "real-engagement-prod-01",
+  "adapter_id": "codex-app-server-stdio",
+  "dialect_pin": "codex-app-server-0.163.0-stdio-ndjson",
+  "attachment": {
+    "attachment_id": "fixture-att-codex-stdio-01",
+    "attachment_generation": 1,
+    "transport": "stdio",
+    "target_id": "<ID_19>",
+    "exclusive_writer": true
+  },
+  "requests_issued": 1,
+  "outcomes_recorded": [
+    {
+      "request_id": "fixture-req-start-01",
+      "operation": "start-turn",
+      "outcome": "accepted",
+      "native_io_performed": true,
+      "reason_code": "none",
+      "native_method": "turn/start",
+      "target_id": "<ID_19>",
+      "client_correlation_id": "fixture-corr-01"
+    }
+  ],
+  "callbacks_recorded": [],
+  "observations_recorded": 14,
+  "observation_events": [
+    {
+      "sequence": 5,
+      "attribution": "session-scoped-unattributed",
+      "event_kind": "session-unsolicited",
+      "native_method": "remoteControl/status/changed",
+      "thread_id": null,
+      "turn_id": null,
+      "proves_new_turn": false
+    },
+    {
+      "sequence": 12,
+      "attribution": "attributed",
+      "event_kind": "turn-started",
+      "native_method": "turn/started",
+      "thread_id": "<ID_19>",
+      "turn_id": "<ID_20>",
+      "proves_new_turn": true
+    }
+  ],
+  "coverage_gaps": [
+    "unattributed-notification"
+  ],
+  "content_retained": false,
+  "credentials_retained": false
+}

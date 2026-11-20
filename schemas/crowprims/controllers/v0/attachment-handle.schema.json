@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/attachment-handle.schema.json",
+  "title": "Controller Host-Supplied Attachment Handle",
+  "description": "Opaque host-supplied Class 1/2 attachment binding a controller to one explicitly owned target session or thread. Discovery output is never accepted as an attachment.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "attachment_id",
+    "harness",
+    "seat_class",
+    "control_surface",
+    "transport",
+    "exclusive_writer",
+    "owner_generation",
+    "policy_handle",
+    "credentials_handle",
+    "target_identity",
+    "endpoint"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/attachment-handle/v0"
+    },
+    "attachment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "harness": {
+      "enum": ["claude-code", "codex", "grok", "opencode"]
+    },
+    "seat_class": {
+      "description": "Pinned 3leaps/crucible agent-seat-class subset permitted for an owned attachment (unknown is rejected).",
+      "enum": ["live", "headless", "hosted"]
+    },
+    "control_surface": {
+      "description": "Pinned 3leaps/crucible agent-control-surface subset permitted for controller operations (unknown and interactive-ui are rejected).",
+      "enum": ["invocation", "session-api", "embedded-api"]
+    },
+    "transport": {
+      "description": "Pinned 3leaps/crucible agent-transport subset permitted for an owned attachment (unknown is rejected).",
+      "enum": ["stdio", "unix-socket", "named-pipe", "tcp", "in-process"]
+    },
+    "exclusive_writer": {
+      "description": "True only when the supervising host is the sole writer to the native session (no concurrent TUI or second client) and serializes its own operations.",
+      "type": "boolean"
+    },
+    "owner_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "policy_handle": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^policy:[A-Za-z0-9._:-]+$"
+    },
+    "credentials_handle": {
+      "description": "Opaque host-held credential reference. Raw secret material is never stored in an attachment record.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^cred-handle:[A-Za-z0-9._:-]+$"
+    },
+    "target_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target_kind", "native_target_id", "single_target_pinned"],
+      "properties": {
+        "target_kind": {
+          "enum": ["thread", "session", "invocation-cell"]
+        },
+        "native_target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "single_target_pinned": {
+          "const": true
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "locator_handle", "shared_daemon_opt_in"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "owned-child-stdio",
+            "unix-socket-websocket",
+            "unix-socket-ndjson",
+            "loopback-http"
+          ]
+        },
+        "locator_handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-z][a-z0-9-]*:[A-Za-z0-9._:-]+$"
+        },
+        "shared_daemon_opt_in": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "endpoint": {
+            "properties": { "kind": { "const": "owned-child-stdio" } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "transport": { "const": "stdio" },
+          "seat_class": { "const": "headless" },
+          "exclusive_writer": { "const": true },
+          "endpoint": {
+            "properties": { "shared_daemon_opt_in": { "const": false } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seat_class": { "const": "live" }
+        }
+      },
+      "then": {
+        "properties": {
+          "exclusive_writer": { "const": false }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "endpoint": {
+            "properties": {
+              "kind": {
+                "enum": ["unix-socket-websocket", "unix-socket-ndjson"]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "transport": { "const": "unix-socket" }
+        }
+      }
+    }
+  ]
+}

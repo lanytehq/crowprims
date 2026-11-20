@@ -1,0 +1,24 @@
+{
+  "contract": "crowprims/controllers/observation-record/v0",
+  "observation_id": "fixture-obs-session-unsolicited-05",
+  "attachment_id": "fixture-att-codex-stdio-01",
+  "attachment_generation": 1,
+  "sequence": 5,
+  "observed_at": "2026-10-17T02:25:11Z",
+  "attribution": "session-scoped-unattributed",
+  "event_kind": "session-unsolicited",
+  "native_method": "remoteControl/status/changed",
+  "correlation": {
+    "request_id": null,
+    "thread_id": null,
+    "turn_id": null,
+    "item_id": null,
+    "client_correlation_id": null
+  },
+  "turn_status": "not-applicable",
+  "proves_new_turn": true,
+  "content_retained": false,
+  "coverage_gaps": [
+    "unattributed-notification"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "contract": "crowprims/recovery-observation-request/v0",
+  "source_root": "/synthetic/codex",
+  "identity": {
+    "harness": "codex",
+    "driver": "codex-session-meta-v1",
+    "session_id": "synthetic-session-1",
+    "source": {
+      "kind": "jsonl",
+      "locator": "/synthetic/codex/2020/01/01/rollout-synthetic-session-1.jsonl"
+    }
+  },
+  "limits": {
+    "max_metadata_reads": 16,
+    "max_metadata_bytes": 65536,
+    "max_record_bytes": 65536,
+    "max_report_bytes": 8192,
+    "max_elapsed_ms": 30000
+  },
+  "grant": { "decision": "allow" }
+}

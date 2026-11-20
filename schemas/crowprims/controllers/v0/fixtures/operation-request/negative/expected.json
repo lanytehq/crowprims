@@ -1,0 +1,22 @@
+{
+  "wake-cannot-modify-in-progress.json": {
+    "keyword": "const",
+    "mentions": "origin"
+  },
+  "wake-cannot-interrupt.json": {
+    "keyword": "const",
+    "mentions": "origin"
+  },
+  "wake-cannot-rejoin.json": {
+    "keyword": "const",
+    "mentions": "origin"
+  },
+  "sender-model-override-rejected.json": {
+    "keyword": "additionalProperties",
+    "mentions": "model"
+  },
+  "start-turn-without-idle-requirement.json": {
+    "keyword": "const",
+    "mentions": "requires_verified_idle"
+  }
+}

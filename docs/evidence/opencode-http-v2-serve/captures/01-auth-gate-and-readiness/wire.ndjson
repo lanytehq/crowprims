@@ -1,0 +1,26 @@
+{"seq":1,"t_ms":540,"dir":"c2s","kind":"http_request","req_id":1,"method":"GET","path":"/api/session","auth":"none","headers":{},"body":null}
+{"seq":2,"t_ms":577,"dir":"s2c","kind":"http_response","req_id":1,"method":"GET","path":"/api/session","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":3,"t_ms":577,"dir":"c2s","kind":"http_request","req_id":2,"method":"GET","path":"/api/session","auth":"wrong","headers":{"Authorization":"Basic <WRONG_AUTH>"},"body":null}
+{"seq":4,"t_ms":578,"dir":"s2c","kind":"http_response","req_id":2,"method":"GET","path":"/api/session","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":5,"t_ms":578,"dir":"c2s","kind":"http_request","req_id":3,"method":"GET","path":"/api/event","auth":"none","headers":{},"body":null}
+{"seq":6,"t_ms":579,"dir":"s2c","kind":"http_response","req_id":3,"method":"GET","path":"/api/event","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":7,"t_ms":579,"dir":"c2s","kind":"http_request","req_id":4,"method":"GET","path":"/api/event","auth":"wrong","headers":{"Authorization":"Basic <WRONG_AUTH>"},"body":null}
+{"seq":8,"t_ms":579,"dir":"s2c","kind":"http_response","req_id":4,"method":"GET","path":"/api/event","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":9,"t_ms":579,"dir":"c2s","kind":"http_request","req_id":5,"method":"GET","path":"/openapi.json","auth":"none","headers":{},"body":null}
+{"seq":10,"t_ms":580,"dir":"s2c","kind":"http_response","req_id":5,"method":"GET","path":"/openapi.json","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":11,"t_ms":580,"dir":"c2s","kind":"http_request","req_id":6,"method":"GET","path":"/openapi.json","auth":"wrong","headers":{"Authorization":"Basic <WRONG_AUTH>"},"body":null}
+{"seq":12,"t_ms":580,"dir":"s2c","kind":"http_response","req_id":6,"method":"GET","path":"/openapi.json","status":401,"content_type":"application/json","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"seq":13,"t_ms":580,"dir":"c2s","kind":"http_request","req_id":7,"method":"GET","path":"/","auth":"none","headers":{},"body":null}
+{"seq":14,"t_ms":591,"dir":"s2c","kind":"http_response","req_id":7,"method":"GET","path":"/","status":200,"content_type":"text/html","body":"<STATIC_HTML_SHELL_9571_BYTES>"}
+{"seq":15,"t_ms":591,"dir":"c2s","kind":"http_request","req_id":8,"method":"GET","path":"/","auth":"wrong","headers":{"Authorization":"Basic <WRONG_AUTH>"},"body":null}
+{"seq":16,"t_ms":592,"dir":"s2c","kind":"http_response","req_id":8,"method":"GET","path":"/","status":200,"content_type":"text/html","body":"<STATIC_HTML_SHELL_9571_BYTES>"}
+{"seq":17,"t_ms":592,"dir":"c2s","kind":"http_request","req_id":9,"method":"POST","path":"/session","auth":"none","headers":{},"body":null}
+{"seq":18,"t_ms":593,"dir":"s2c","kind":"http_response","req_id":9,"method":"POST","path":"/session","status":405,"content_type":"","body":null}
+{"seq":19,"t_ms":593,"dir":"c2s","kind":"http_request","req_id":10,"method":"POST","path":"/session","auth":"wrong","headers":{"Authorization":"Basic <WRONG_AUTH>"},"body":null}
+{"seq":20,"t_ms":593,"dir":"s2c","kind":"http_response","req_id":10,"method":"POST","path":"/session","status":405,"content_type":"","body":null}
+{"seq":21,"t_ms":643,"dir":"local","kind":"lifecycle","event":"listener_pid_verified","detail":{"startup_stdout_line":"server listening on http://127.0.0.1:60716","bound_host":"127.0.0.1","bound_port":60716,"child_pid":76528,"listener_pid":76528,"listener_pids":[76528],"listener_pid_matches_child":true,"lsof_by_addr_cmd":"lsof -nP -iTCP@127.0.0.1:60716 -sTCP:LISTEN","lsof_by_addr_transcript":"COMMAND     PID         USER   FD   TYPE            DEVICE SIZE/OFF NODE NAME\nopencode. 76528 <REDACTED_USER> 7u IPv4 <KERNEL_ADDR> 0t0 TCP 127.0.0.1:60716 (LISTEN)","lsof_by_pid_cmd":"lsof -a -p 76528 -iTCP -sTCP:LISTEN -nP","lsof_by_pid_transcript":"COMMAND     PID         USER   FD   TYPE            DEVICE SIZE/OFF NODE NAME\nopencode. 76528 <REDACTED_USER> 7u IPv4 <KERNEL_ADDR> 0t0 TCP 127.0.0.1:60716 (LISTEN)"}}
+{"seq":22,"t_ms":670,"dir":"c2s","kind":"http_request","req_id":11,"method":"GET","path":"/api/session","auth":"valid","headers":{"Authorization":"Basic <REDACTED_AUTH_1>"},"body":null}
+{"seq":23,"t_ms":672,"dir":"s2c","kind":"http_response","req_id":11,"method":"GET","path":"/api/session","status":200,"content_type":"application/json","body":{"data":[],"cursor":{"previous":null,"next":null}}}
+{"seq":24,"t_ms":672,"dir":"c2s","kind":"http_request","req_id":12,"method":"GET","path":"/api/session/active","auth":"valid","headers":{"Authorization":"Basic <REDACTED_AUTH_1>"},"body":null}
+{"seq":25,"t_ms":673,"dir":"s2c","kind":"http_response","req_id":12,"method":"GET","path":"/api/session/active","status":200,"content_type":"application/json","body":{"data":{}}}
+{"seq":26,"t_ms":723,"dir":"local","kind":"lifecycle","event":"process_group_terminated","detail":{"returncode":130}}

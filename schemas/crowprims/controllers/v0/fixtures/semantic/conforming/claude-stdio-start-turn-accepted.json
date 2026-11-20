@@ -1,0 +1,138 @@
+{
+  "kind": "dispatch-exchange",
+  "attachment": {
+    "contract": "crowprims/controllers/attachment-handle/v0",
+    "attachment_id": "fixture-att-claude-stdio-01",
+    "harness": "claude-code",
+    "seat_class": "headless",
+    "control_surface": "session-api",
+    "transport": "stdio",
+    "owner_generation": 1,
+    "exclusive_writer": true,
+    "policy_handle": "policy:fixture-claude-cell-01",
+    "credentials_handle": "cred-handle:fixture-claude-cell-01",
+    "target_identity": {
+      "target_kind": "session",
+      "native_target_id": "00000000-0000-4000-8000-000000000001",
+      "single_target_pinned": true
+    },
+    "endpoint": {
+      "kind": "owned-child-stdio",
+      "locator_handle": "stdio:fixture-claude-child-01",
+      "shared_daemon_opt_in": false
+    }
+  },
+  "capability": {
+    "contract": "crowprims/controllers/capability-report/v0",
+    "adapter_id": "claude-code-stream-json-stdio",
+    "adapter_revision": "0.3.1",
+    "harness": "claude-code",
+    "protocol_pin": "claude-stream-json-2.1.318",
+    "runtime_version_pin": "2.1.318 (Claude Code)",
+    "runtime_executable_sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+    "seat_class": "headless",
+    "control_surface": "session-api",
+    "transport": "stdio",
+    "adapter_confidence": "never-qualified",
+    "surface_stability": "stable",
+    "exposed_action_classes": [
+      3,
+      4
+    ],
+    "correlation_semantics": {
+      "envelope_kind": "claude-stream-json",
+      "server_side_deduplication": false,
+      "requires_list_reconciliation": false,
+      "turn_completion_signal": "result"
+    },
+    "operations": {
+      "start_turn": {
+        "supported": true,
+        "native_method": "stream-json:user",
+        "surface_stability": "stable",
+        "confidence": "never-qualified"
+      },
+      "queue_turn": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "unknown"
+      },
+      "modify_in_progress_turn": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "unknown"
+      },
+      "interrupt": {
+        "supported": true,
+        "native_method": "control_request:interrupt",
+        "surface_stability": "stable",
+        "confidence": "never-qualified"
+      },
+      "reconcile_target_state": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "unknown"
+      },
+      "rejoin_owned_attachment": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "unknown"
+      }
+    }
+  },
+  "allow_experimental": false,
+  "remote_control_status": "disabled",
+  "transport_anomaly": "none",
+  "prior_unknown_correlation_id": null,
+  "request": {
+    "contract": "crowprims/controllers/operation-request/v0",
+    "request_id": "fixture-req-claude-start-01",
+    "attachment_id": "fixture-att-claude-stdio-01",
+    "attachment_generation": 1,
+    "target_id": "00000000-0000-4000-8000-000000000001",
+    "operation": "start-turn",
+    "origin": "host-command",
+    "authorization": {
+      "claim_id": "fixture-claim-claude-01",
+      "delivery_id": "fixture-delivery-claude-01",
+      "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "attachment_generation": 1,
+      "durable_fence_committed": true,
+      "operation_grant": "start-turn"
+    },
+    "precondition": {
+      "requires_verified_idle": true,
+      "observed_target_state": "idle"
+    },
+    "input": {
+      "client_correlation_id": "fixture-corr-claude-01",
+      "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "text_bytes": 16,
+      "interrupt_turn_id": null
+    }
+  },
+  "outcome": {
+    "contract": "crowprims/controllers/operation-outcome/v0",
+    "request_id": "fixture-req-claude-start-01",
+    "attachment_id": "fixture-att-claude-stdio-01",
+    "attachment_generation": 1,
+    "operation": "start-turn",
+    "outcome": "accepted",
+    "native_io_performed": true,
+    "retry_permitted_without_reconcile": false,
+    "reason_code": "none",
+    "native_correlation": {
+      "native_method": "stream-json:user",
+      "native_request_id": "fixture-req-claude-start-01",
+      "thread_id": "00000000-0000-4000-8000-000000000001",
+      "turn_id": "fixture-corr-claude-01",
+      "queue_item_id": null,
+      "client_correlation_id": "fixture-corr-claude-01"
+    },
+    "reconciliation_snapshot": null
+  }
+}

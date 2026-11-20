@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/controllers/v0/observation-record.schema.json",
+  "title": "Controller Class 4 Session Observation Record",
+  "description": "Content-free Class 4 observation metadata over a bound attachment. Never retains or logs transcript or message content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "observation_id",
+    "attachment_id",
+    "attachment_generation",
+    "sequence",
+    "observed_at",
+    "attribution",
+    "event_kind",
+    "native_method",
+    "correlation",
+    "turn_status",
+    "proves_new_turn",
+    "content_retained",
+    "coverage_gaps"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/controllers/observation-record/v0"
+    },
+    "observation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "attachment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "attachment_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "attribution": {
+      "enum": ["attributed", "session-scoped-unattributed"]
+    },
+    "event_kind": {
+      "enum": [
+        "thread-started",
+        "thread-status-changed",
+        "turn-started",
+        "turn-completed",
+        "turn-interrupted",
+        "queue-item-added",
+        "queue-item-drained",
+        "item-lifecycle",
+        "mcp-startup-status",
+        "session-unsolicited",
+        "coverage-gap"
+      ]
+    },
+    "native_method": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "thread_id",
+        "turn_id",
+        "item_id",
+        "client_correlation_id"
+      ],
+      "properties": {
+        "request_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "thread_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "item_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "client_correlation_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "turn_status": {
+      "enum": [
+        "in-progress",
+        "completed",
+        "interrupted",
+        "failed",
+        "not-applicable"
+      ]
+    },
+    "proves_new_turn": {
+      "description": "True only when event_kind is turn-started and the frame is attributed with a non-null turn_id.",
+      "type": "boolean"
+    },
+    "content_retained": {
+      "const": false
+    },
+    "coverage_gaps": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "enum": [
+          "dropped-frames",
+          "unparsed-frame",
+          "unattributed-notification",
+          "eof-mid-turn",
+          "reconnect-window"
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "attribution": { "const": "attributed" } }
+      },
+      "then": {
+        "properties": {
+          "correlation": {
+            "properties": { "thread_id": { "type": "string" } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "proves_new_turn": { "const": true } }
+      },
+      "then": {
+        "properties": {
+          "attribution": { "const": "attributed" },
+          "event_kind": { "const": "turn-started" },
+          "correlation": {
+            "properties": {
+              "thread_id": { "type": "string" },
+              "turn_id": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

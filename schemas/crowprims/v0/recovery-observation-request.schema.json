@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/v0/recovery-observation-request.schema.json",
+  "title": "Targeted Recovery Observation Request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "source_root", "identity", "limits"],
+  "properties": {
+    "contract": { "const": "crowprims/recovery-observation-request/v0" },
+    "source_root": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "driver", "session_id", "source"],
+      "properties": {
+        "harness": { "enum": ["codex", "grok"] },
+        "driver": { "enum": ["codex-session-meta-v1", "grok-session-directory-v1"] },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "locator"],
+          "properties": {
+            "kind": { "enum": ["json", "jsonl"] },
+            "locator": { "type": "string", "minLength": 1, "maxLength": 4096 }
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_metadata_reads", "max_metadata_bytes", "max_record_bytes", "max_report_bytes", "max_elapsed_ms"],
+      "properties": {
+        "max_metadata_reads": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "max_metadata_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576 },
+        "max_record_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 },
+        "max_report_bytes": { "type": "integer", "minimum": 1024, "maximum": 1048576 },
+        "max_elapsed_ms": { "type": "integer", "minimum": 1, "maximum": 600000 }
+      }
+    }
+  }
+}

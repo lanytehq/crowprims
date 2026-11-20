@@ -1,0 +1,54 @@
+version: v1
+licenses:
+  forbidden:
+    - GPL-2.0
+    - GPL-3.0
+    - AGPL-3.0
+    - LGPL-2.1
+    - LGPL-3.0
+  allowed:
+    - MIT
+    - MIT-0
+    - Apache-2.0
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - ISC
+    - Zlib
+    - Unicode-3.0
+cooling:
+  enabled: true
+  min_age_days: 7
+  min_downloads: 100
+  alert_only: false
+  grace_period_days: 3
+  exceptions:
+    - pattern: "github.com/3leaps/*"
+      reason: "Foundation packages"
+    - pattern: "github.com/lanytehq/*"
+      reason: "Organization packages"
+    - pattern: "github.com/fulmenhq/*"
+      reason: "Fulmen ecosystem packages"
+    - pattern: "3leaps-*"
+      reason: "Foundation crates (crate-name match)"
+    - pattern: "lanyte-*"
+      reason: "Organization crates (crate-name match)"
+    - pattern: "fulmen-*"
+      reason: "Fulmen ecosystem crates (crate-name match)"
+    - pattern: "rsfulmen"
+      reason: "Fulmen ecosystem crate (crate-name match)"
+    - pattern: "sysprims-core"
+      reason: "Foundation crate (crate-name match)"
+    - pattern: "sysprims-proc"
+      reason: "Foundation crate (crate-name match)"
+    - pattern: "sysprims-signal"
+      reason: "Foundation crate (crate-name match)"
+policy_engine:
+  type: embedded
+languages:
+  - language: rust
+    paths:
+      - Cargo.toml
+      - crates/crowprims/Cargo.toml
+      - crates/crowprims-sessions/Cargo.toml
+      - crates/crowprims-cli/Cargo.toml
+      - crates/crowprims-testkit/Cargo.toml

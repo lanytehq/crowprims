@@ -1,0 +1,13 @@
+{
+  "contract": "crowprims/recovery-observation-failure/v0",
+  "code": "source_changed",
+  "operation": "read_metadata",
+  "retryable": true,
+  "detail": "selected metadata leaf changed during observation",
+  "work": {
+    "entries_visited": 0,
+    "metadata_reads": 5,
+    "metadata_bytes_read": 208
+  },
+  "locator": "/synthetic/codex/2020/01/01/rollout-synthetic-session-1.jsonl"
+}

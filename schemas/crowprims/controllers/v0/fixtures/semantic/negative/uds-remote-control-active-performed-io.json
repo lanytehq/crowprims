@@ -1,0 +1,138 @@
+{
+  "kind": "dispatch-exchange",
+  "attachment": {
+    "contract": "crowprims/controllers/attachment-handle/v0",
+    "attachment_id": "fixture-att-codex-uds-01",
+    "harness": "codex",
+    "seat_class": "live",
+    "control_surface": "session-api",
+    "transport": "unix-socket",
+    "owner_generation": 2,
+    "exclusive_writer": false,
+    "policy_handle": "policy:fixture-live-seat-01",
+    "credentials_handle": "cred-handle:fixture-codex-uds-01",
+    "target_identity": {
+      "target_kind": "thread",
+      "native_target_id": "<ID_4>",
+      "single_target_pinned": true
+    },
+    "endpoint": {
+      "kind": "unix-socket-websocket",
+      "locator_handle": "unix-sock:fixture-seat-0700-app-sock",
+      "shared_daemon_opt_in": false
+    }
+  },
+  "capability": {
+    "contract": "crowprims/controllers/capability-report/v0",
+    "adapter_id": "codex-app-server-uds",
+    "adapter_revision": "0.1.0",
+    "harness": "codex",
+    "protocol_pin": "codex-app-server-0.166.0-uds-websocket",
+    "runtime_version_pin": "codex-cli 0.166.0",
+    "runtime_executable_sha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+    "seat_class": "live",
+    "control_surface": "session-api",
+    "transport": "unix-socket",
+    "adapter_confidence": "never-qualified",
+    "surface_stability": "experimental",
+    "exposed_action_classes": [
+      3,
+      4
+    ],
+    "correlation_semantics": {
+      "envelope_kind": "codex-app-server-uds-websocket",
+      "server_side_deduplication": false,
+      "requires_list_reconciliation": true,
+      "turn_completion_signal": "turn/completed"
+    },
+    "operations": {
+      "start_turn": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "never-qualified"
+      },
+      "queue_turn": {
+        "supported": true,
+        "native_method": "thread/queue/add",
+        "surface_stability": "experimental",
+        "confidence": "never-qualified"
+      },
+      "modify_in_progress_turn": {
+        "supported": false,
+        "native_method": null,
+        "surface_stability": "not-supported",
+        "confidence": "never-qualified"
+      },
+      "interrupt": {
+        "supported": true,
+        "native_method": "turn/interrupt",
+        "surface_stability": "stable",
+        "confidence": "never-qualified"
+      },
+      "reconcile_target_state": {
+        "supported": true,
+        "native_method": "thread/queue/list+thread/turns/list",
+        "surface_stability": "experimental",
+        "confidence": "never-qualified"
+      },
+      "rejoin_owned_attachment": {
+        "supported": true,
+        "native_method": "thread/resume",
+        "surface_stability": "stable",
+        "confidence": "never-qualified"
+      }
+    }
+  },
+  "allow_experimental": true,
+  "remote_control_status": "connected",
+  "transport_anomaly": "none",
+  "prior_unknown_correlation_id": null,
+  "request": {
+    "contract": "crowprims/controllers/operation-request/v0",
+    "request_id": "fixture-req-queue-01",
+    "attachment_id": "fixture-att-codex-uds-01",
+    "attachment_generation": 2,
+    "target_id": "<ID_4>",
+    "operation": "queue-turn",
+    "origin": "signal-wake",
+    "authorization": {
+      "claim_id": "fixture-claim-02",
+      "delivery_id": "fixture-delivery-02",
+      "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "attachment_generation": 2,
+      "durable_fence_committed": true,
+      "operation_grant": "queue-turn"
+    },
+    "precondition": {
+      "requires_verified_idle": false,
+      "observed_target_state": "in-progress"
+    },
+    "input": {
+      "client_correlation_id": "fixture-corr-02",
+      "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "text_bytes": 128,
+      "interrupt_turn_id": null
+    }
+  },
+  "outcome": {
+    "contract": "crowprims/controllers/operation-outcome/v0",
+    "request_id": "fixture-req-queue-01",
+    "attachment_id": "fixture-att-codex-uds-01",
+    "attachment_generation": 2,
+    "operation": "queue-turn",
+    "outcome": "accepted",
+    "native_io_performed": true,
+    "retry_permitted_without_reconcile": false,
+    "reason_code": "none",
+    "native_correlation": {
+      "native_method": "thread/queue/add",
+      "native_request_id": "4",
+      "thread_id": "<ID_4>",
+      "turn_id": null,
+      "queue_item_id": "fixture-qitem-01",
+      "client_correlation_id": "fixture-corr-02"
+    },
+    "reconciliation_snapshot": null
+  }
+}

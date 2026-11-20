@@ -1,0 +1,39 @@
+[advisories]
+version = 2
+ignore = [
+  # Accepted 2026-10-16. unsafe-libyaml 0.2.11 is unmaintained with no
+  # patched release. It reaches this workspace only through
+  # serde_yaml_ng 0.10 in rsfulmen (direct and via sysprims). crowprims
+  # has no YAML call sites. Remove when rsfulmen moves off serde_yaml_ng.
+  { id = "RUSTSEC-2024-0449", reason = "unmaintained unsafe-libyaml via rsfulmen serde_yaml_ng; no patched release; accepted 2026-10-16" },
+]
+
+[licenses]
+version = 2
+include-dev = true
+confidence-threshold = 0.93
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unicode-3.0",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/3leaps/sysprims"]

@@ -1,0 +1,53 @@
+{
+  "semantic_layer": {
+    "id": "controllers/v0-semantics",
+    "version": "0.1.0"
+  },
+  "conforming": [
+    "start-turn-idle-accepted.json",
+    "opencode-http-start-turn-accepted.json",
+    "claude-stdio-start-turn-accepted.json",
+    "queue-wake-experimental-accepted.json",
+    "blind-retry-refused-pre-io.json",
+    "non-exclusive-unknown-state-refused-not-sent.json",
+    "callback-late-answer-rejected.json",
+    "callback-absent-handler-lost-ack-unknown.json",
+    "callback-absent-handler-disconnect-unknown.json",
+    "callback-absent-handler-timeout-unknown.json",
+    "callback-absent-handler-cancelled-late-rejected.json",
+    "callback-offset-on-time-approved.json",
+    "callback-deadline-equality-approved.json"
+  ],
+  "negative": {
+    "target-mismatch-performed-io.json": "SEM-C01",
+    "unrelated-accepted-outcome.json": "SEM-C01",
+    "digest-mismatch-performed-io.json": "SEM-C02",
+    "reconcile-generation-mismatch-performed-io.json": "SEM-C02",
+    "uds-remote-control-active-performed-io.json": "SEM-C02",
+    "uds-missing-remote-control-status-performed-io.json": "SEM-C02",
+    "start-turn-when-active-not-refused.json": "SEM-C03",
+    "start-turn-without-idle-verification.json": "SEM-C03",
+    "start-turn-on-non-exclusive-attachment.json": "SEM-C03",
+    "start-turn-unknown-state-performed-io.json": "SEM-C03",
+    "start-turn-mapped-to-steer.json": "SEM-C04",
+    "compound-forbidden-native-method.json": "SEM-C04",
+    "disconnect-after-send-marked-accepted.json": "SEM-C05",
+    "retry-after-unknown-without-reconcile.json": "SEM-C06",
+    "callback-answer-turn-mismatch.json": "SEM-C07",
+    "late-callback-answer-approved.json": "SEM-C08",
+    "expired-offset-callback-approved.json": "SEM-C08",
+    "expired-fraction-callback-approved.json": "SEM-C08",
+    "expired-nanosecond-callback-approved.json": "SEM-C08",
+    "absent-handler-cancelled-emitted-refusal.json": "SEM-C08",
+    "absent-handler-approved.json": "SEM-C09",
+    "absent-handler-disconnect-claims-confirmed-denial.json": "SEM-C09",
+    "callback-refusal-uses-forbidden-method.json": "SEM-C09",
+    "experimental-surface-without-host-opt-in.json": "SEM-C10",
+    "adapter-experimental-without-host-opt-in.json": "SEM-C10",
+    "operation-confidence-unknown-performed-io.json": "SEM-C10",
+    "drift-or-stale-confidence-performed-io.json": "SEM-C10",
+    "attachment-capability-transport-mismatch.json": "SEM-C10",
+    "unsupported-uds-start-turn-performed-io.json": "SEM-C10",
+    "uds-pin-start-turn-claims-supported-performed-io.json": "SEM-C10"
+  }
+}

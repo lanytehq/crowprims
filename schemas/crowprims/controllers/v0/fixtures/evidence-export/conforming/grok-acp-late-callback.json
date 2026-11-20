@@ -1,0 +1,60 @@
+{
+  "contract": "crowprims/controllers/evidence-export/v0",
+  "scenario_id": "fixture-grok-acp-late-callback-01",
+  "adapter_id": "grok-acp-stdio",
+  "dialect_pin": "grok-acp-v1-schema-v1.26.0",
+  "attachment": {
+    "attachment_id": "fixture-att-grok-acp-01",
+    "attachment_generation": 1,
+    "transport": "stdio",
+    "target_id": "<ID_31>",
+    "exclusive_writer": true
+  },
+  "requests_issued": 1,
+  "outcomes_recorded": [
+    {
+      "request_id": "fixture-req-acp-start-01",
+      "operation": "start-turn",
+      "outcome": "accepted",
+      "native_io_performed": true,
+      "reason_code": "none",
+      "native_method": "session/prompt",
+      "target_id": "<ID_31>",
+      "client_correlation_id": "fixture-corr-acp-01"
+    }
+  ],
+  "callbacks_recorded": [
+    {
+      "callback_id": "fixture-cb-grok-acp-01",
+      "turn_id": "<ID_31>",
+      "native_request_id": "acp-req-07",
+      "resolution": "late-answer-rejected",
+      "native_io_performed": false,
+      "refusal_ack_status": "not-applicable"
+    }
+  ],
+  "observations_recorded": 4,
+  "observation_events": [
+    {
+      "sequence": 1,
+      "attribution": "attributed",
+      "event_kind": "turn-started",
+      "native_method": "session/update",
+      "thread_id": "<ID_31>",
+      "turn_id": "<ID_31>",
+      "proves_new_turn": true
+    },
+    {
+      "sequence": 2,
+      "attribution": "attributed",
+      "event_kind": "item-lifecycle",
+      "native_method": "session/request_permission",
+      "thread_id": "<ID_31>",
+      "turn_id": "<ID_31>",
+      "proves_new_turn": false
+    }
+  ],
+  "coverage_gaps": [],
+  "content_retained": false,
+  "credentials_retained": false
+}

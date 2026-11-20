@@ -1,0 +1,4 @@
+{"seq":1,"t_ms":0,"dir":"c2s","newline":true,"kind":"control_request","message":{"type":"control_request","request_id":"<ID_79>","request":{"subtype":"does_not_exist"}}}
+{"seq":2,"t_ms":240,"dir":"s2c","newline":true,"kind":"control_response","subtype":null,"message":{"type":"control_response","response":{"subtype":"error","request_id":"<ID_79>","error":"Unsupported control request subtype: does_not_exist"}}}
+{"seq":3,"t_ms":240,"dir":"c2s","newline":true,"kind":"non-json","raw":"{not valid json"}
+{"seq":4,"t_ms":258,"dir":"local","kind":"lifecycle","event":"stdout_eof"}

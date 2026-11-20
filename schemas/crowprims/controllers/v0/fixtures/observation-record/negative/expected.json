@@ -1,0 +1,10 @@
+{
+  "transcript-excerpt-injected.json": {
+    "keyword": "additionalProperties",
+    "mentions": "message_excerpt"
+  },
+  "unattributed-claims-new-turn.json": {
+    "keyword": "const",
+    "mentions": "attribution"
+  }
+}

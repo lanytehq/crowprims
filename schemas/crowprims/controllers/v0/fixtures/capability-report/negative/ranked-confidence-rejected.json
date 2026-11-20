@@ -1,0 +1,62 @@
+{
+  "contract": "crowprims/controllers/capability-report/v0",
+  "adapter_id": "codex-app-server-stdio",
+  "adapter_revision": "0.1.0",
+  "harness": "codex",
+  "protocol_pin": "codex-app-server-0.163.0-stdio-ndjson",
+  "runtime_version_pin": "codex-cli 0.163.0",
+  "runtime_executable_sha256": "8813367285524ac798dd96d1b071aea30d58708c7226fd236cd275cf1cfdee31",
+  "seat_class": "headless",
+  "control_surface": "session-api",
+  "transport": "stdio",
+  "adapter_confidence": "rank-95-percent",
+  "surface_stability": "stable",
+  "exposed_action_classes": [
+    3,
+    4
+  ],
+  "correlation_semantics": {
+    "envelope_kind": "codex-app-server-ndjson",
+    "server_side_deduplication": false,
+    "requires_list_reconciliation": true,
+    "turn_completion_signal": "turn/completed"
+  },
+  "operations": {
+    "start_turn": {
+      "supported": true,
+      "native_method": "turn/start",
+      "surface_stability": "stable",
+      "confidence": "never-qualified"
+    },
+    "queue_turn": {
+      "supported": false,
+      "native_method": null,
+      "surface_stability": "not-supported",
+      "confidence": "never-qualified"
+    },
+    "modify_in_progress_turn": {
+      "supported": false,
+      "native_method": null,
+      "surface_stability": "not-supported",
+      "confidence": "never-qualified"
+    },
+    "interrupt": {
+      "supported": true,
+      "native_method": "turn/interrupt",
+      "surface_stability": "stable",
+      "confidence": "never-qualified"
+    },
+    "reconcile_target_state": {
+      "supported": true,
+      "native_method": "thread/turns/list",
+      "surface_stability": "stable",
+      "confidence": "never-qualified"
+    },
+    "rejoin_owned_attachment": {
+      "supported": false,
+      "native_method": null,
+      "surface_stability": "not-supported",
+      "confidence": "never-qualified"
+    }
+  }
+}

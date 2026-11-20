@@ -1,0 +1,22 @@
+{
+  "contract": "crowprims/controllers/observation-record/v0",
+  "observation_id": "fixture-obs-turn-started-12",
+  "attachment_id": "fixture-att-codex-stdio-01",
+  "attachment_generation": 1,
+  "sequence": 12,
+  "observed_at": "2026-10-17T02:25:12Z",
+  "attribution": "attributed",
+  "event_kind": "turn-started",
+  "native_method": "turn/started",
+  "correlation": {
+    "request_id": "fixture-rpc-req-3",
+    "thread_id": "<ID_19>",
+    "turn_id": "<ID_20>",
+    "item_id": null,
+    "client_correlation_id": "fixture-corr-01"
+  },
+  "turn_status": "in-progress",
+  "proves_new_turn": true,
+  "content_retained": false,
+  "coverage_gaps": []
+}

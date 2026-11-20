@@ -1,0 +1,77 @@
+{
+  "case": "06-stdin-eof-teardown",
+  "source": "real",
+  "captured_utc": "2026-11-06T20:18:47Z",
+  "argv": [
+    "claude",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--model",
+    "haiku",
+    "--safe-mode",
+    "--setting-sources",
+    "",
+    "--settings",
+    "{\"hooks\":{},\"mcpServers\":{}}",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}",
+    "--disable-slash-commands",
+    "--no-chrome",
+    "--no-session-persistence",
+    "--permission-mode",
+    "manual",
+    "--permission-prompts",
+    "host",
+    "--permission-prompt-tool",
+    "stdio",
+    "--replay-user-messages"
+  ],
+  "env_keys": [
+    "CLAUDE_CODE_SAFE_MODE",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER"
+  ],
+  "isolation_verified": {
+    "safe_mode": true,
+    "setting_sources": "",
+    "mcp_servers_loaded": [],
+    "user_hooks_loaded": false,
+    "user_plugins_loaded": false,
+    "session_persistence": false,
+    "claude_projects_dir_modified": false
+  },
+  "frames": 11,
+  "process": {
+    "pid": 16641,
+    "pgid": 16641,
+    "errors": [],
+    "exit": "natural",
+    "sigterm": "not needed",
+    "final_kill": {
+      "killpg": "no such group",
+      "per_pid_kill": []
+    },
+    "returncode": 0,
+    "drained": true,
+    "orphans": {
+      "result": "no orphans observed"
+    }
+  },
+  "stderr": "",
+  "harness_error": null,
+  "sanitization": [
+    "UUID, message (msg_*), tool_use (toolu_*), request_id, and temporary path values replaced by stable bijective placeholders shared across cases",
+    "account cost/billing/rate-limit telemetry (total_cost_usd, costUSD, utilization, resetsAt, overageResetsAt, credential_expires_at) replaced by typed placeholders",
+    "thinking block cryptographic signatures replaced by <SIGNATURE_n>",
+    "no frame dropped, reordered, or merged"
+  ]
+}

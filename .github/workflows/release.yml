@@ -1,0 +1,239 @@
+# crowprims release draft
+#
+# On a v* tag, build unsigned CLI archives for the platforms this repo
+# already smokes, attach SBOM + licenses, and open a draft GitHub release.
+# CI does not hold signing keys. A maintainer signs locally.
+#
+# The only operator input is CROWPRIMS_RELEASE_KEY=vX.Y.Z (the `v` is
+# mandatory and it must equal v$(cat VERSION)). There is no
+# CROWPRIMS_RELEASE_TAG variable. A bare semver tag is rejected.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate-version:
+    name: Validate Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # actions/checkout fetches the tag *commit* into a lightweight
+      # local refs/tags/<tag> (--no-tags). The guard below requires
+      # the annotated tag object, so fetch the true tag ref first.
+      # Checkout persists no credentials, so this one-shot fetch
+      # carries the job token via a per-command header (nothing is
+      # stored in git config). (fetch-tags: true does not work here:
+      # the explicit SHA refspec and tag auto-follow collide on the
+      # same ref and the fetch fails.)
+      - name: Fetch annotated tag object
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "${GITHUB_TOKEN:?}" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --no-recurse-submodules --depth=1 origin \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - name: Validate VERSION matches tag
+        id: version
+        run: |
+          set -euo pipefail
+          CROWPRIMS_RELEASE_KEY="$GITHUB_REF_NAME" \
+            CROWPRIMS_REQUIRE_TAG=1 \
+            ./scripts/release-guard-tag-version.sh
+          FILE_VERSION=$(tr -d ' \t\r\n' < VERSION)
+          echo "version=$FILE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Check version consistency
+        run: ./scripts/check-version.sh
+
+  # No cargo package --workspace on this cut. MSRV 1.89 rewrites
+  # version+path deps to crates.io; every crate is publish = false,
+  # so Package Check cannot pass until crates.io publication.
+
+  build-cli:
+    name: Build CLI (${{ matrix.artifact_suffix }})
+    needs: validate-version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_suffix: linux-amd64
+            archive: tar.gz
+          - runner: ubuntu-latest-arm64-s
+            target: aarch64-unknown-linux-gnu
+            artifact_suffix: linux-arm64
+            archive: tar.gz
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            artifact_suffix: darwin-arm64
+            archive: tar.gz
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_suffix: windows-amd64
+            archive: zip
+          - runner: windows-latest-arm64-s
+            target: aarch64-pc-windows-msvc
+            artifact_suffix: windows-arm64
+            archive: zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        with:
+          toolchain: 1.89.0
+
+      - name: Verify native host
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | awk '/^host:/{print $2}')
+          test "$host" = "${{ matrix.target }}"
+
+      - name: Build CLI
+        run: cargo build --release --target ${{ matrix.target }} -p crowprims-cli
+
+      - name: Package CLI
+        run: |
+          set -euo pipefail
+          version="${{ needs.validate-version.outputs.version }}"
+          suffix="${{ matrix.artifact_suffix }}"
+          mkdir -p dist/cli
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp "target/${{ matrix.target }}/release/crowprims.exe" dist/cli/crowprims.exe
+            cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/
+            powershell.exe -NoProfile -Command "Compress-Archive -Path dist/cli/* -DestinationPath crowprims-${version}-${suffix}.zip"
+          else
+            cp "target/${{ matrix.target }}/release/crowprims" dist/cli/crowprims
+            cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/
+            tar -czf "crowprims-${version}-${suffix}.tar.gz" -C dist/cli .
+          fi
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.artifact_suffix }}
+          path: crowprims-${{ needs.validate-version.outputs.version }}-${{ matrix.artifact_suffix }}.${{ matrix.archive }}
+
+  sbom:
+    name: Generate SBOM
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/fulmenhq/sbom-tools:latest
+      options: --user 1001
+    needs: validate-version
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Generate SBOM (CycloneDX)
+        run: syft dir:. -o cyclonedx-json > sbom-${{ needs.validate-version.outputs.version }}.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom-${{ needs.validate-version.outputs.version }}.cdx.json
+
+  publish:
+    name: Publish Draft Release
+    runs-on: ubuntu-latest
+    needs:
+      - validate-version
+      - build-cli
+      - sbom
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download CLI artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: cli-*
+          path: release-cli
+
+      - name: Download SBOM
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sbom
+          path: release-sbom
+
+      - name: Organize release files
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find release-cli -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec mv {} release/ \;
+          mv release-sbom/*.json release/
+          cp LICENSE-MIT LICENSE-APACHE NOTICE release/
+          ls -la release/
+
+      - name: Create Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          draft: true
+          body: |
+            ## crowprims v${{ needs.validate-version.outputs.version }}
+
+            Content-free local coding-harness session metadata. Library plus
+            diagnostic CLI. Observation only: it cannot launch, resume,
+            adopt, signal, interrupt, or terminate sessions.
+
+            This draft is **unsigned**. CI does not hold signing keys.
+            A maintainer signs checksums locally before anything is
+            announced.
+
+            ### Platform matrix
+
+            Hosted smokes plus same-repo arm64 labs. No musl, no macOS Intel.
+
+            | Platform | CLI |
+            |----------|-----|
+            | Linux x64 | `crowprims-*-linux-amd64.tar.gz` |
+            | Linux arm64 | `crowprims-*-linux-arm64.tar.gz` |
+            | macOS arm64 | `crowprims-*-darwin-arm64.tar.gz` |
+            | Windows x64 | `crowprims-*-windows-amd64.zip` |
+            | Windows arm64 | `crowprims-*-windows-arm64.zip` |
+
+            Workspace `publish` is false. This workflow does not run
+            `cargo publish`.

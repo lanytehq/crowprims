@@ -1,0 +1,15 @@
+{
+  "contract": "crowprims/controllers/operation-request/v0",
+  "request_id": "fixture-req-reconcile-01",
+  "attachment_id": "fixture-att-codex-uds-01",
+  "attachment_generation": 2,
+  "target_id": "<ID_4>",
+  "operation": "reconcile-target-state",
+  "origin": "reconciliation",
+  "authorization": null,
+  "precondition": {
+    "requires_verified_idle": false,
+    "observed_target_state": "unknown"
+  },
+  "input": null
+}

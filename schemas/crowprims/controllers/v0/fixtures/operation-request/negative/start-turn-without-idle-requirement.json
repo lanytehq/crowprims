@@ -1,0 +1,27 @@
+{
+  "contract": "crowprims/controllers/operation-request/v0",
+  "request_id": "fixture-req-start-01",
+  "attachment_id": "fixture-att-codex-stdio-01",
+  "attachment_generation": 1,
+  "target_id": "<ID_19>",
+  "operation": "start-turn",
+  "origin": "host-command",
+  "authorization": {
+    "claim_id": "fixture-claim-01",
+    "delivery_id": "fixture-delivery-01",
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "attachment_generation": 1,
+    "durable_fence_committed": true,
+    "operation_grant": "start-turn"
+  },
+  "precondition": {
+    "requires_verified_idle": false,
+    "observed_target_state": "idle"
+  },
+  "input": {
+    "client_correlation_id": "fixture-corr-01",
+    "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "text_bytes": 64,
+    "interrupt_turn_id": null
+  }
+}

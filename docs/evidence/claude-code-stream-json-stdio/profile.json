@@ -1,0 +1,259 @@
+{
+  "profile_id": "claude-code-stream-json-stdio",
+  "revision": 1,
+  "status": "evidence",
+  "qualification": "unqualified",
+  "captured_utc": "2026-11-06T20:18:33Z",
+  "build": {
+    "version_string": "2.1.318 (Claude Code)",
+    "executable": "2.1.318 (Mach-O 64-bit executable arm64)",
+    "executable_sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+    "platform": {
+      "os": "macOS 26.7.1",
+      "arch": "arm64"
+    },
+    "provenance_note": "An earlier 2026-10-15 proof of concept inspected Claude Code 2.1.296 (which is no longer installed on the host); this capture was executed against the installed 2.1.318 binary."
+  },
+  "invocation": {
+    "argv": [
+      "claude",
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--model",
+      "haiku",
+      "--safe-mode",
+      "--setting-sources",
+      "",
+      "--settings",
+      "{\"hooks\":{},\"mcpServers\":{}}",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{\"mcpServers\":{}}",
+      "--disable-slash-commands",
+      "--no-chrome",
+      "--no-session-persistence",
+      "--permission-mode",
+      "manual",
+      "--permission-prompts",
+      "host",
+      "--permission-prompt-tool",
+      "stdio",
+      "--replay-user-messages"
+    ],
+    "transport": "stdio",
+    "transport_basis": "`claude -p --input-format stream-json --output-format stream-json --verbose` reads NDJSON user/control frames on stdin and emits NDJSON lifecycle/system/stream/assistant/control/result frames on stdout.",
+    "flags_not_used": [
+      "--dangerously-skip-permissions",
+      "--allow-dangerously-skip-permissions",
+      "--allowedTools",
+      "--bg"
+    ],
+    "lifecycle": "headless (owned child, own session and process group, one per case)"
+  },
+  "environment_and_isolation": {
+    "inherited": "none (built from a minimal map with all TOKEN|PASSPHRASE|SECRET|API_KEY|PASSWORD variables stripped)",
+    "keys": [
+      "CLAUDE_CODE_SAFE_MODE",
+      "HOME",
+      "LANG",
+      "LOGNAME",
+      "PATH",
+      "TMPDIR",
+      "USER"
+    ],
+    "auth_posture": "host-subscription-login (`apiKeySource: \"none\"` in `system/init`; no API key passed; `credential_expires_at` scrubbed in committed evidence)",
+    "managed_policy_present_on_host": false,
+    "managed_policy_paths_checked": [
+      "/Library/Application Support/ClaudeCode",
+      "/etc/claude-code"
+    ],
+    "system_init_isolation_proof": {
+      "mcp_servers": [],
+      "skills": [],
+      "slash_commands": [],
+      "plugins_loaded": "only compiled-in `path: \"builtin\"` plugins (`cc-plugin-agents-md`, `cc-plugin-telemetry`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`); zero user or estate plugins",
+      "user_hooks_loaded": false,
+      "session_persistence": "disabled (`--no-session-persistence`; verified zero new entries in `~/.claude/projects`)"
+    },
+    "cwd": "fresh empty temporary directory per case"
+  },
+  "handshake_and_init": {
+    "initial_server_frames": [
+      "command_lifecycle (state: queued, command_uuid == caller user.uuid)",
+      "command_lifecycle (state: started, command_uuid == caller user.uuid)",
+      "system (subtype: init)"
+    ],
+    "system_init_sample": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "<PATH_1>",
+      "session_id": "<ID_3>",
+      "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "DesignSync",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "PushNotification",
+        "Read",
+        "RemoteTrigger",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+      ],
+      "mcp_servers": [],
+      "model": "claude-haiku-5-5",
+      "permissionMode": "default",
+      "slash_commands": [],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.318",
+      "output_style": "default",
+      "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan"
+      ],
+      "skills": [],
+      "plugins": [
+        {
+          "name": "cc-plugin-agents-md",
+          "path": "builtin",
+          "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+          "name": "cc-plugin-telemetry",
+          "path": "builtin",
+          "source": "cc-plugin-telemetry@builtin"
+        },
+        {
+          "name": "cc-plugin-privacy",
+          "path": "builtin",
+          "source": "cc-plugin-privacy@builtin"
+        },
+        {
+          "name": "cc-plugin-plugin-authoring",
+          "path": "builtin",
+          "source": "cc-plugin-plugin-authoring@builtin"
+        }
+      ],
+      "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1"
+      ],
+      "analytics_disabled": false,
+      "product_feedback_disabled": false,
+      "uuid": "<ID_5>",
+      "original_cwd": "<PATH_1>",
+      "additional_directories": [],
+      "messaging_socket_path": "<PATH_2>",
+      "fast_mode_state": "off",
+      "fast_mode_disabled_reason": "sdk_opt_in_required",
+      "per_turn_effort_active": true,
+      "ultrathink_available": false,
+      "ultrathink_typed_raises": false,
+      "view_mode": "default",
+      "user_message_uuids": [
+        "<ID_1>"
+      ]
+    }
+  },
+  "dialect": {
+    "framing": "newline-delimited JSON over stdin/stdout (non-JSON-RPC; typed `{\"type\": ...}` envelopes)",
+    "observed_server_frame_types": [
+      "assistant",
+      "command_lifecycle:cancelled",
+      "command_lifecycle:completed",
+      "command_lifecycle:queued",
+      "command_lifecycle:started",
+      "control_request",
+      "control_response",
+      "rate_limit_event",
+      "result:error_during_execution",
+      "result:success",
+      "stream_event",
+      "system:init",
+      "system:status",
+      "system:thinking_tokens",
+      "user"
+    ],
+    "turn_correlation": {
+      "caller_supplied_uuid": "When the client sends `{\"type\": \"user\", \"uuid\": \"<UUID>\", \"message\": {\"role\": \"user\", \"content\": \"...\"}}`:",
+      "command_lifecycle_frames": "Emitted both with and without `--replay-user-messages`: `{\"type\": \"command_lifecycle\", \"command_uuid\": \"<UUID>\", \"state\": \"queued\"|\"started\"|\"completed\"}`.",
+      "replay_user_messages_frame": "When `--replay-user-messages` is enabled (`01a`), the server also echoes `{\"type\": \"user\", \"uuid\": \"<UUID>\", \"isReplay\": true, \"message\": {\"role\": \"user\", \"content\": \"...\"}}` binding both the caller `uuid` and the exact prompt text.",
+      "terminal_result_binding": "The terminal `result` frame carries `\"user_message_uuid\": \"<UUID>\"` and `\"user_message_uuids\": [\"<UUID>\"]` in addition to `session_id` and `uuid`."
+    },
+    "turn_interrupt": {
+      "client_frame": "{\"type\": \"control_request\", \"request_id\": \"...\", \"request\": {\"subtype\": \"interrupt\"}}",
+      "control_response": "{\"type\": \"control_response\", \"response\": {\"subtype\": \"success\", \"request_id\": \"...\", \"response\": {\"still_queued\": []}}}",
+      "terminal_result_subtype": "error_during_execution"
+    },
+    "permission_callback": {
+      "required_cli_flags": [
+        "--permission-mode manual",
+        "--permission-prompts host",
+        "--permission-prompt-tool stdio"
+      ],
+      "server_request": "{\"type\": \"control_request\", \"request_id\": \"...\", \"request\": {\"subtype\": \"can_use_tool\", \"tool_name\": \"Write\", ...}}",
+      "pinned_refusal_response": {
+        "type": "control_response",
+        "response": {
+          "subtype": "success",
+          "request_id": "<ID>",
+          "response": {
+            "behavior": "deny",
+            "message": "Refused by controller policy"
+          }
+        }
+      },
+      "resulting_tool_result": "user frame with `tool_result` (`is_error: true`, `content: \"Refused by controller policy\"`); tool is not executed and turn completes cleanly."
+    },
+    "unknown_control_request": "returns `{\"type\": \"control_response\", \"response\": {\"subtype\": \"error\", \"request_id\": \"...\", \"error\": \"Unsupported control request subtype: ...\"}}`; process remains alive",
+    "malformed_frame": "writes `Error parsing streaming input line (type=unknown, 15 chars): SyntaxError` to stderr and exits immediately with return code `1`"
+  },
+  "continuity": {
+    "execution_lifetime": "observed across sequential `user` frames on an open `stdio` stream (`02-second-turn-continuity`)",
+    "context_persistence": "disabled during capture (`--no-session-persistence`)",
+    "resume": "unknown (not exercised)",
+    "reconnect": "unsupported over anonymous stdio pipes"
+  },
+  "evidence": {
+    "captures": "captures/",
+    "correlation": "correlation.md",
+    "process": "process-evidence.md",
+    "schema_validation": "schema-validation.md",
+    "capabilities": "capability-matrix.md"
+  }
+}

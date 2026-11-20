@@ -1,0 +1,18 @@
+{
+  "late-answer-performed-native-io.json": {
+    "keyword": "const",
+    "mentions": "native_io_performed"
+  },
+  "lost-refusal-ack-claims-confirmed-denial.json": {
+    "keyword": "const",
+    "mentions": "failure_reason"
+  },
+  "approved-with-deny-grant.json": {
+    "keyword": "const",
+    "mentions": "decision"
+  },
+  "excess-fractional-timestamp-rejected.json": {
+    "keyword": "pattern",
+    "mentions": "presented_at"
+  }
+}

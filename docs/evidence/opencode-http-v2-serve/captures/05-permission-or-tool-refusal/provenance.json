@@ -1,0 +1,72 @@
+{
+  "case": "05-permission-or-tool-refusal",
+  "source": "real",
+  "captured_utc": "2026-11-06T20:27:24Z",
+  "argv": [
+    "opencode",
+    "serve",
+    "--hostname",
+    "127.0.0.1",
+    "--port",
+    "0"
+  ],
+  "env_keys": [
+    "DEEPINFRA_API_KEY",
+    "HOME",
+    "LANG",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_DISABLE_PROJECT_CONFIG",
+    "OPENCODE_SERVER_PASSWORD",
+    "PATH",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME"
+  ],
+  "config_sha256": "c8b71cf75f070f4a50febb600c2cb30e91bb57d609d64d9f733ed9d750d12489",
+  "listener_pid_proof": {
+    "method": "port_zero_plus_lsof_listener_pid_match",
+    "startup_stdout_line": "server listening on http://127.0.0.1:60786",
+    "bound_host": "127.0.0.1",
+    "bound_port": 60786,
+    "bound_port_ephemeral": true,
+    "child_pid": 82042,
+    "listener_pid": 82042,
+    "listener_pids": [
+      82042
+    ],
+    "listener_pid_matches_child": true,
+    "verified_before_first_credential": true,
+    "lsof_by_addr_cmd": "lsof -nP -iTCP@127.0.0.1:60786 -sTCP:LISTEN",
+    "lsof_by_addr_transcript": "COMMAND     PID         USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nopencode. 82042 <REDACTED_USER> 7u IPv4 <KERNEL_ADDR> 0t0 TCP 127.0.0.1:60786 (LISTEN)",
+    "lsof_by_pid_cmd": "lsof -a -p 82042 -iTCP -sTCP:LISTEN -nP",
+    "lsof_by_pid_transcript": "COMMAND     PID         USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nopencode. 82042 <REDACTED_USER> 7u IPv4 <KERNEL_ADDR> 0t0 TCP 127.0.0.1:60786 (LISTEN)"
+  },
+  "frames": 58,
+  "process": {
+    "pid": 82042,
+    "pgid": 82042,
+    "errors": [],
+    "exit": "running at cleanup",
+    "sigterm": "sent",
+    "final_kill": {
+      "killpg": "no such group",
+      "per_pid_kill": []
+    },
+    "returncode": 130,
+    "drained": true,
+    "orphans": {
+      "result": "no orphans observed"
+    }
+  },
+  "harness_error": null,
+  "sanitization": [
+    "identifier, cursor, and temporary directory path values replaced by stable bijective placeholders shared across cases",
+    "Basic Auth header values replaced by Basic <REDACTED_AUTH_1> (and Basic <WRONG_AUTH> for negative probes)",
+    "provider cost telemetry (cost) replaced by typed placeholder <COST_USD>",
+    "static GET / HTML bundle replaced by <STATIC_HTML_SHELL_9571_BYTES>",
+    "no auth.json copied into isolated XDG_*_HOME; scoped DEEPINFRA_API_KEY passed via env only on prompt cases",
+    "no frame dropped, reordered, or merged"
+  ]
+}
