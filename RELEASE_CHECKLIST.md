@@ -197,6 +197,7 @@ its tagged copy.
   | Code | Outcome | Meaning |
   | --- | --- | --- |
   | 0 | complete | published, immutable and verified |
+  | 2 | (none) | nothing judged (no tag or no valid record); no outcome line |
   | 3 | busy | another local release operation for this tag holds the lock; nothing was done |
   | 10 | staged-unpublished | a check before publication failed (including draft notes or prerelease flag that differ from the declared release); the draft was not changed |
   | 11 | publication-failed | the release still reads as a draft |
@@ -222,7 +223,7 @@ its tagged copy.
   failure; an unavailable service is retried by re-reading, and a failed
   verification is investigated and corrected with a new version.
 
-## 6. After the release
+## 5. After the release
 
 - [ ] Keep `dist/release.record` and the ceremony anchor with the release
   evidence (outside this repository) before running `make release-clean`.

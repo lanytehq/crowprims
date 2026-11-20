@@ -154,7 +154,7 @@ check_run() {
 		return 0
 	fi
 	if ! info="$(release_gh api "repos/lanytehq/crowprims/actions/runs/$run" --jq '"\(.head_branch) \(.head_sha) \(.run_attempt)"' 2>/dev/null)"; then
-		problem "$name=$run could not be looked up on GitHub (offline, or not a yamlprims run)"
+		problem "$name=$run could not be looked up on GitHub (offline, or not a crowprims run)"
 		return 0
 	fi
 	read -r branch sha run_attempt <<<"$info"

@@ -150,7 +150,7 @@ refused "CROWPRIMS_RELEASE_RUN_ATTEMPT='9223372036854775809' is not an attempt o
 refused "CROWPRIMS_RELEASE_RUN_ATTEMPT='x' is not an attempt of run 100" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=100 CROWPRIMS_RELEASE_RUN_ATTEMPT=x
 refused "CROWPRIMS_RELEASE_RUN_ID=400 ran at $first, but local tag v1.2.3 is $head" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=400
 refused "CROWPRIMS_RELEASE_RUN_ID=200 is a run for 'v1.2.2', not v1.2.3" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=200
-refused "could not be looked up on GitHub" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=300
+refused "could not be looked up on GitHub (offline, or not a crowprims run)" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=300
 refused "is not a workflow run id" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=abc
 refused "CROWPRIMS_RELEASE_RUN_ATTEMPT is set without CROWPRIMS_RELEASE_RUN_ID" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ATTEMPT=1
 

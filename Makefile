@@ -178,6 +178,7 @@ surface-scan: ## Public-surface scan (tree, commit messages, branch) when LIMENS
 #   CROWPRIMS_GPG_HOMEDIR             external GPG home
 #   CROWPRIMS_GPG_SIGNING_FINGERPRINT the approved primary fingerprint
 #   CROWPRIMS_MINISIGN_KEY            minisign secret key locator (signing only)
+#   CROWPRIMS_MINISIGN_PUB_EXPORT     approved minisign public key (first pin export only)
 #   CROWPRIMS_RELEASE_ANCHOR_FILE     external ceremony anchor record
 #
 # The public pins are committed (docs/security, keys/, config/release) and
