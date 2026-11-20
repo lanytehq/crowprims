@@ -17,8 +17,10 @@ release-stage-published
 release-tag-controls
 release-validate-pin
 release-verify-published-tag
+release-workflow-permissions
 release-write-guards
 surface-scan
 verify-pinned-tag
 verify-signatures
 verify-staged-public
+yaml-json
