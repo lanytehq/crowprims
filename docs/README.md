@@ -6,6 +6,10 @@ Observation-only session discovery. These notes sit behind the root
 - [`decisions/ADR-0001-controller-crate-boundary.md`](decisions/ADR-0001-controller-crate-boundary.md)
   defines a separate controller crate for owned native session operations. The
   census crates and CLI stay observation-only; discovery never confers control.
+- [`decisions/ADR-0002-release-identity-and-tags.md`](decisions/ADR-0002-release-identity-and-tags.md)
+  defines the release identity (one signed tag, committed public pins) and the
+  verified immutable publication; [`security/README.md`](security/README.md)
+  states what a verifier checks.
 
 - [`decisions/DDR-0001-session-driver-boundary.md`](decisions/DDR-0001-session-driver-boundary.md)
   defines the driver and normalization boundary.

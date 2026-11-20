@@ -8,6 +8,7 @@ release-ci-artifact-draft
 release-env
 release-gh
 release-github-preflight
+release-make
 release-post-tag-selector
 release-promotion-recovery
 release-publish
