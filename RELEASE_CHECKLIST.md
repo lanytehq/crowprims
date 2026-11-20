@@ -209,7 +209,14 @@ its tagged copy.
   | 26 | published-verification-failed | `gh release verify-asset` fails for an asset |
   | 27 | published-verification-failed | prerelease or latest differs from the declared intent |
 
-  Only 0 is complete. After an interruption or an unknown response, read the
+  Only 0 is complete. For any other outcome, the maintainer who ran the
+  publication records themselves as the recovery owner for the release,
+  together with the outcome, its cause and the evidence location, in the
+  release evidence kept outside this repository, and stays the owner until the
+  release is complete or corrected by a new version. After a published-release
+  outcome (11 to 27) the diagnostics are kept in a private directory under
+  `dist/evidence/` (never uploaded) whose path is printed; keep it with the
+  release evidence. After an interruption or an unknown response, read the
   actual state with `make release-verify-publication` before anything else. A
   published release is never deleted, re-created or re-uploaded to repair a
   failure; an unavailable service is retried by re-reading, and a failed

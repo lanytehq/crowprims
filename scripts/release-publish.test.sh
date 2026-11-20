@@ -181,6 +181,24 @@ reset_remote
 outcome 12 publication-unknown 'state could not be read' env API_DOWN=1 ./scripts/release-publish.sh "$scratch/local"
 
 # After publication, each verification failure has its own outcome.
+# A failed outcome keeps its diagnostics in a private evidence directory beside
+# the staged directory and names it; a complete run keeps none.
+rm -rf "$scratch/evidence"
+reset_remote
+outcome 0 complete 'outcome=complete' publish
+[[ ! -e "$scratch/evidence" ]] || { echo 'error: a complete run kept evidence' >&2; exit 1; }
+reset_remote
+outcome 21 published-verification-failed 'is not immutable' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
+evidence="$(sed -n 's/^evidence: //p' "$scratch/out")"
+[[ "$evidence" == "$scratch/evidence/v1.2.3-"* && -d "$evidence" && "$(stat -f %Lp "$evidence" 2>/dev/null || stat -c %a "$evidence")" == 700 ]] || {
+	echo "error: no private evidence directory was named: $evidence" >&2
+	exit 1
+}
+grep -qx 'outcome=published-verification-failed' "$evidence/outcome.txt"
+grep -qx 'code=21' "$evidence/outcome.txt"
+jq -e '.immutable == false' "$evidence/release.json" >/dev/null
+cmp -s "$evidence/pre-publication.record" "$scratch/local.record"
+rm -rf "$scratch/evidence"
 reset_remote
 outcome 21 published-verification-failed 'is not immutable (immutable=false)' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
 reset_remote

@@ -32,8 +32,27 @@ directory="${1:-dist/release}"
 record="$directory.record"
 tag="$(release_tag)" || exit 2
 
+# On any outcome other than complete, the diagnostics read so far (release
+# object, downloads, command output) are kept in a private evidence directory
+# under the staged directory's parent (dist/evidence/ by default, never
+# uploaded), with the record and the outcome, and its location is printed.
+keep_evidence() {
+	local code="$1" name="$2" cause="$3" evidence_root evidence
+	evidence_root="$(dirname "$directory")/evidence"
+	evidence="$evidence_root/$tag-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+	if ! mkdir -p "$evidence_root" || ! mkdir -m 700 "$evidence"; then
+		echo "warning: the diagnostics could not be kept under $evidence_root" >&2
+		return 0
+	fi
+	cp -R "$scratch/." "$evidence/" || echo "warning: some diagnostics could not be copied to $evidence" >&2
+	cp "$record" "$evidence/pre-publication.record"
+	printf 'outcome=%s\ncode=%s\ncause=%s\n' "$name" "$code" "$cause" >"$evidence/outcome.txt"
+	echo "evidence: $evidence" >&2
+}
+
 outcome() {
 	local code="$1" name="$2" cause="$3"
+	keep_evidence "$code" "$name" "$cause"
 	echo "error: $cause" >&2
 	echo "outcome=$name cause=$cause" >&2
 	exit "$code"
