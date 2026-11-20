@@ -132,7 +132,7 @@ done
 if [[ ${#FAILED_CRATES[@]} -gt 0 ]]; then
 	error ""
 	error "The following crates have hardcoded versions instead of version.workspace = true:"
-	for crate in "${FAILED_CRATES[@]}"; do
+	for crate in ${FAILED_CRATES[@]+"${FAILED_CRATES[@]}"}; do
 		error "  - $crate"
 	done
 	error ""

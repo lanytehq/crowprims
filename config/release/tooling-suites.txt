@@ -1,8 +1,15 @@
+content-check
+doctor
+host-path-check
+jq-portability
 release-anchors
 release-env
 release-gh
+release-github-preflight
 release-restore-tag-ref
+release-source-check
 release-tag-controls
 release-validate-pin
 release-verify-published-tag
+surface-scan
 verify-pinned-tag
