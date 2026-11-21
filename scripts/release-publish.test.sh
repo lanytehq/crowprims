@@ -303,6 +303,31 @@ for shape in directory symlink; do
 	fi
 	rm -rf "$scratch/local.record" "$scratch/record-dir"
 done
+# A link that reports success while a different regular file holds the record
+# path is not an install: the record must be the very file that was written.
+mkdir -p "$scratch/substitute-bin"
+cat >"$scratch/substitute-bin/ln" <<SH
+#!/usr/bin/env bash
+for target in "\$@"; do :; done
+if [[ "\$target" == *.record ]]; then
+	printf 'tag=v1.2.3\nsubstituted=record\n' >"\$target"
+	exit 0
+fi
+exec "$real_ln" "\$@"
+SH
+chmod +x "$scratch/substitute-bin/ln"
+reset_remote
+outcome 10 staged-unpublished 'pre-publication record' env PATH="$scratch/substitute-bin:$PATH" ./scripts/release-publish.sh "$scratch/local"
+grep -q 'existing pre-publication record differs from the verified set' "$scratch/out"
+if [[ ! -f "$scratch/local.record" || -L "$scratch/local.record" ]] || ! grep -qx 'substituted=record' "$scratch/local.record"; then
+	echo 'error: the substituted record was not left untouched' >&2
+	exit 1
+fi
+if find "$scratch" -maxdepth 1 -name 'local.record.*' | grep -q .; then
+	echo 'error: a temporary record was left behind' >&2
+	exit 1
+fi
+rm -f "$scratch/local.record"
 mv "$scratch/record.saved" "$scratch/local.record"
 # One local release operation per tag, wherever it stages: the lock lives in
 # the clone's common git directory, keyed by repository and tag. A lock taken
