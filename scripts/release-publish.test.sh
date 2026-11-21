@@ -190,7 +190,7 @@ outcome 0 complete 'outcome=complete' publish
 reset_remote
 outcome 21 published-verification-failed 'is not immutable' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
 evidence="$(sed -n 's/^evidence: //p' "$scratch/out")"
-[[ "$evidence" == "$scratch/evidence/v1.2.3-"* && -d "$evidence" && "$(stat -f %Lp "$evidence" 2>/dev/null || stat -c %a "$evidence")" == 700 ]] || {
+[[ "$evidence" == "$scratch/evidence/v1.2.3-"* && -d "$evidence" && "$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$evidence")" == 700 ]] || {
 	echo "error: no private evidence directory was named: $evidence" >&2
 	exit 1
 }
