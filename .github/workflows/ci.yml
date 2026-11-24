@@ -18,6 +18,11 @@
 # Custom labels are declared in .github/actionlint.yaml (lint only;
 # that file does not deploy a runner).
 #
+# release-tooling (ubuntu-24.04, every push/PR) runs the synthetic release
+# controls with the digest-pinned decernor and yamlprims the tag workflow uses.
+#
+# Third-party actions are pinned by commit.
+#
 # rustc is workspace MSRV 1.89.0.
 
 name: CI
@@ -37,16 +42,16 @@ jobs:
     name: format
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.16
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.16@sha256:9bd9e41febba7c68ec0e1879fe92afb270a6779e29ea4fdee10fbd24c09e8a10
       options: --user root
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # No cargo/rustc in this image: formatting is checked by `fast`
-      # with the rustfmt component. This job is actionlint only.
+      # The image ships cargo and rustc, but formatting is checked by `fast`
+      # on the pinned toolchain. This job runs actionlint only.
       - name: actionlint
         run: actionlint -color
 
@@ -58,12 +63,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
@@ -98,12 +103,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
         with:
           toolchain: 1.89.0
           components: clippy
@@ -138,12 +143,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
         with:
           toolchain: 1.89.0
           components: clippy
@@ -159,3 +164,42 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+  release-tooling:
+    # Synthetic release controls: throwaway keys, local fixtures, mocked remote
+    # state. The checker is the digest-pinned decernor the tag workflow uses.
+    name: release-tooling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned checker
+        run: |
+          set -euo pipefail
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/decernor.XXXXXX")"
+          name="$(awk '{print $2}' config/release/decernor-ci-sha256.txt)"
+          version="${name#decernor_}"
+          version="${version%%_*}"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            "https://github.com/3leaps/decernor/releases/download/v${version}/${name}" \
+            --output "$tool_dir/$name"
+          (cd "$tool_dir" && sha256sum --check "$GITHUB_WORKSPACE/config/release/decernor-ci-sha256.txt")
+          tar -xzf "$tool_dir/$name" -C "$tool_dir" decernor
+          echo "CROWPRIMS_DECERNOR_BIN=$tool_dir/decernor" >> "$GITHUB_ENV"
+
+      - name: Install minisign and the pinned yamlprims CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          scripts/ci-install-yamlprims.sh python3
+          minisign -v
+
+      - name: Release tooling controls and workflow pin
+        run: make release-tooling-test workflow-pin

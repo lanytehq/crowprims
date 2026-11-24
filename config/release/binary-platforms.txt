@@ -1,0 +1,9 @@
+# The command-line archive matrix, one line per release archive:
+# "<artifact suffix> <rust target> <archive extension>". Release staging reads
+# it from the tagged commit's copy, and the tag workflow's build-cli matrix
+# must list exactly these rows (scripts/release-workflow-permissions.py).
+linux-amd64 x86_64-unknown-linux-gnu tar.gz
+linux-arm64 aarch64-unknown-linux-gnu tar.gz
+darwin-arm64 aarch64-apple-darwin tar.gz
+windows-amd64 x86_64-pc-windows-msvc zip
+windows-arm64 aarch64-pc-windows-msvc zip

@@ -1,12 +1,16 @@
-# crowprims release draft
+# crowprims read-only release artifacts
 #
-# On a v* tag, build unsigned CLI archives for the platforms this repo
-# already smokes, attach SBOM + licenses, and open a draft GitHub release.
-# CI does not hold signing keys. A maintainer signs locally.
+# On a v* tag: verify the release tag (vX.Y.Z) against the public pin
+# committed in the tagged commit, check the committed anchors with the
+# digest-pinned checker and the tagged source with the release source check,
+# then build the crowprims CLI on the five native cells
+# (config/release/binary-platforms.txt), the source archive and an SBOM, and
+# keep them as workflow artifacts.
 #
-# The only operator input is CROWPRIMS_RELEASE_KEY=vX.Y.Z (the `v` is
-# mandatory and it must equal v$(cat VERSION)). There is no
-# CROWPRIMS_RELEASE_TAG variable. A bare semver tag is rejected.
+# This workflow holds no signing, release or registry authority. It is defined
+# by the tagged commit, so a green run is a consistency signal, not release
+# authorization. The maintainer verifies the tag independently, creates the
+# draft locally from these artifacts, signs the manifests and publishes.
 
 name: Release
 
@@ -19,66 +23,90 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.89.0
 
 jobs:
-  validate-version:
-    name: Validate Version
-    runs-on: ubuntu-latest
+  verify:
+    name: Verify tag and anchors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.identity.outputs.version }}
+      object: ${{ steps.identity.outputs.object }}
+      commit: ${{ steps.identity.outputs.commit }}
     defaults:
       run:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      # actions/checkout fetches the tag *commit* into a lightweight
-      # local refs/tags/<tag> (--no-tags). The guard below requires
-      # the annotated tag object, so fetch the true tag ref first.
-      # Checkout persists no credentials, so this one-shot fetch
-      # carries the job token via a per-command header (nothing is
-      # stored in git config). (fetch-tags: true does not work here:
-      # the explicit SHA refspec and tag auto-follow collide on the
-      # same ref and the fetch fails.)
-      - name: Fetch annotated tag object
+      - name: Install the pinned checker
+        run: |
+          set -euo pipefail
+          scripts/ci-install-yamlprims.sh python3
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/decernor.XXXXXX")"
+          name="$(awk '{print $2}' config/release/decernor-ci-sha256.txt)"
+          version="${name#decernor_}"
+          version="${version%%_*}"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            "https://github.com/3leaps/decernor/releases/download/v${version}/${name}" \
+            --output "$tool_dir/$name"
+          (cd "$tool_dir" && sha256sum --check "$GITHUB_WORKSPACE/config/release/decernor-ci-sha256.txt")
+          tar -xzf "$tool_dir/$name" -C "$tool_dir" decernor
+          echo "CROWPRIMS_DECERNOR_BIN=$tool_dir/decernor" >> "$GITHUB_ENV"
+
+      - name: Restore the annotated tag and verify it against the committed pin
+        id: identity
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CROWPRIMS_RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          auth=$(printf 'x-access-token:%s' "${GITHUB_TOKEN:?}" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-recurse-submodules --depth=1 origin \
-            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          ./scripts/release-restore-tag-ref.sh
+          source scripts/release-decernor.sh
+          resolve_release_decernor
+          export RELEASE_DECERNOR_BIN
+          ./scripts/release-validate-pin.sh
+          ./scripts/verify-pinned-tag.sh
+          # Before any job builds it, the tagged source must be inert for Cargo.
+          python3 -I scripts/release-source-check.py "$(git rev-parse "refs/tags/$CROWPRIMS_RELEASE_TAG^{commit}")"
+          version="$(tr -d '\r\n' < VERSION)"
+          object="$(git rev-parse "refs/tags/$CROWPRIMS_RELEASE_TAG")"
+          commit="$(git rev-parse "refs/tags/$CROWPRIMS_RELEASE_TAG^{}")"
+          {
+            echo "version=$version"
+            echo "object=$object"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          printf '{"tag":"%s","object":"%s","commit":"%s"}\n' \
+            "$CROWPRIMS_RELEASE_TAG" "$object" "$commit" > release-identity.json
 
-      - name: Validate VERSION matches tag
-        id: version
-        run: |
-          set -euo pipefail
-          CROWPRIMS_RELEASE_KEY="$GITHUB_REF_NAME" \
-            CROWPRIMS_REQUIRE_TAG=1 \
-            ./scripts/release-guard-tag-version.sh
-          FILE_VERSION=$(tr -d ' \t\r\n' < VERSION)
-          echo "version=$FILE_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Check version consistency
-        run: ./scripts/check-version.sh
-
-  # No cargo package --workspace on this cut. MSRV 1.89 rewrites
-  # version+path deps to crates.io; every crate is publish = false,
-  # so Package Check cannot pass until crates.io publication.
+      - name: Upload artifact identity and licenses
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-identity
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            release-identity.json
+            LICENSE-MIT
+            LICENSE-APACHE
+            NOTICE
 
   build-cli:
     name: Build CLI (${{ matrix.artifact_suffix }})
-    needs: validate-version
+    needs: verify
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             artifact_suffix: linux-amd64
             archive: tar.gz
@@ -90,7 +118,7 @@ jobs:
             target: aarch64-apple-darwin
             artifact_suffix: darwin-arm64
             archive: tar.gz
-          - runner: windows-latest
+          - runner: windows-2025
             target: x86_64-pc-windows-msvc
             artifact_suffix: windows-amd64
             archive: zip
@@ -103,137 +131,153 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
 
-      - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CROWPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          CROWPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
         with:
-          toolchain: 1.89.0
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Verify native host
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           host=$(rustc -vV | awk '/^host:/{print $2}')
-          test "$host" = "${{ matrix.target }}"
+          test "$host" = "$TARGET"
 
       - name: Build CLI
-        run: cargo build --release --target ${{ matrix.target }} -p crowprims-cli
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET" -p crowprims-cli
 
       - name: Package CLI
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          SUFFIX: ${{ matrix.artifact_suffix }}
+          ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
-          version="${{ needs.validate-version.outputs.version }}"
-          suffix="${{ matrix.artifact_suffix }}"
           mkdir -p dist/cli
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            cp "target/${{ matrix.target }}/release/crowprims.exe" dist/cli/crowprims.exe
-            cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/
-            powershell.exe -NoProfile -Command "Compress-Archive -Path dist/cli/* -DestinationPath crowprims-${version}-${suffix}.zip"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/
+          if [ "$ARCHIVE" = "zip" ]; then
+            cp "target/$TARGET/release/crowprims.exe" dist/cli/crowprims.exe
+            powershell.exe -NoProfile -Command "Compress-Archive -Path dist/cli/* -DestinationPath crowprims-${VERSION}-${SUFFIX}.zip"
           else
-            cp "target/${{ matrix.target }}/release/crowprims" dist/cli/crowprims
-            cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/
-            tar -czf "crowprims-${version}-${suffix}.tar.gz" -C dist/cli .
+            cp "target/$TARGET/release/crowprims" dist/cli/crowprims
+            # No AppleDouble (._*) members from the macOS tar.
+            COPYFILE_DISABLE=1 tar -czf "crowprims-${VERSION}-${SUFFIX}.tar.gz" -C dist/cli .
           fi
 
       - name: Upload CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.artifact_suffix }}
-          path: crowprims-${{ needs.validate-version.outputs.version }}-${{ matrix.artifact_suffix }}.${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 30
+          path: crowprims-${{ needs.verify.outputs.version }}-${{ matrix.artifact_suffix }}.${{ matrix.archive }}
+
+  source:
+    name: Source archive
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CROWPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          CROWPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Build source archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git --version
+          git archive --format=tar.gz --prefix="crowprims-${VERSION}/" -o "crowprims-${VERSION}-src.tar.gz" "$COMMIT"
+
+      - name: Upload source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          if-no-files-found: error
+          retention-days: 30
+          path: crowprims-${{ needs.verify.outputs.version }}-src.tar.gz
 
   sbom:
     name: Generate SBOM
-    runs-on: ubuntu-latest
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     container:
-      image: ghcr.io/fulmenhq/sbom-tools:latest
+      image: ghcr.io/fulmenhq/sbom-tools@sha256:954267f9aca809b89af42bb97471a3c4d7b93c385c5625829b244b17b252fbde
       options: --user 1001
-    needs: validate-version
     defaults:
       run:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CROWPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          CROWPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
 
       - name: Generate SBOM (CycloneDX)
-        run: syft dir:. -o cyclonedx-json > sbom-${{ needs.validate-version.outputs.version }}.cdx.json
-
-      - name: Upload SBOM
-        uses: actions/upload-artifact@v4
-        with:
-          name: sbom
-          path: sbom-${{ needs.validate-version.outputs.version }}.cdx.json
-
-  publish:
-    name: Publish Draft Release
-    runs-on: ubuntu-latest
-    needs:
-      - validate-version
-      - build-cli
-      - sbom
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Download CLI artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: cli-*
-          path: release-cli
-
-      - name: Download SBOM
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: sbom
-          path: release-sbom
-
-      - name: Organize release files
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
-          mkdir -p release
-          find release-cli -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec mv {} release/ \;
-          mv release-sbom/*.json release/
-          cp LICENSE-MIT LICENSE-APACHE NOTICE release/
-          ls -la release/
+          syft dir:. -o cyclonedx-json > sbom-raw.json
+          # Name the lockfile and commit the SBOM was generated from.
+          lock="$(sha256sum Cargo.lock | cut -c1-64)"
+          jq --arg lock "$lock" --arg commit "$COMMIT" \
+            '.metadata.properties = ((.metadata.properties // []) + [{name: "crowprims:cargo-lock-sha256", value: $lock}, {name: "crowprims:source-commit", value: $commit}])' \
+            sbom-raw.json > "sbom-${VERSION}.cdx.json"
 
-      - name: Create Draft Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: release/*
-          draft: true
-          body: |
-            ## crowprims v${{ needs.validate-version.outputs.version }}
-
-            Content-free local coding-harness session metadata. Library plus
-            diagnostic CLI. Observation only: it cannot launch, resume,
-            adopt, signal, interrupt, or terminate sessions.
-
-            This draft is **unsigned**. CI does not hold signing keys.
-            A maintainer signs checksums locally before anything is
-            announced.
-
-            ### Platform matrix
-
-            Hosted smokes plus same-repo arm64 labs. No musl, no macOS Intel.
-
-            | Platform | CLI |
-            |----------|-----|
-            | Linux x64 | `crowprims-*-linux-amd64.tar.gz` |
-            | Linux arm64 | `crowprims-*-linux-arm64.tar.gz` |
-            | macOS arm64 | `crowprims-*-darwin-arm64.tar.gz` |
-            | Windows x64 | `crowprims-*-windows-amd64.zip` |
-            | Windows arm64 | `crowprims-*-windows-arm64.zip` |
-
-            Workspace `publish` is false. This workflow does not run
-            `cargo publish`.
+          name: sbom
+          if-no-files-found: error
+          retention-days: 30
+          path: sbom-${{ needs.verify.outputs.version }}.cdx.json
