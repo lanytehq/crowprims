@@ -12,8 +12,8 @@
 
 First public release. crowprims is a host-side census of coding-harness
 sessions: a library plus a diagnostic CLI that reads the content-free session
-metadata Claude Code, Codex, Grok, and OpenCode leave on the host. Lifecycle
-is pre-alpha; pin a git tag, not a crates.io version.
+metadata Claude Code, Codex, Grok, and OpenCode leave on the host.
+Pre-1.0: APIs may still move. Pin a git tag, not a crates.io version.
 
 ### Highlights
 

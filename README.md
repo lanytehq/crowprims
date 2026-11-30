@@ -9,6 +9,8 @@ crowprims reads content-free session metadata that Claude Code, Codex, Grok, and
 
 The library is the product. The `crowprims` binary is a thin diagnostic wrapper and is not published to crates.io. Normalized records use the `v0` contracts in [docs/README.md](docs/README.md). Per-release notes are in [CHANGELOG.md](CHANGELOG.md).
 
+**Pre-1.0: APIs may still move.** That is about interface stability, not maturity. The library APIs, the `v0` contracts and the CLI flags may change between releases while they converge on stable contracts. Pin a tag and read the release notes before upgrading.
+
 ## What this is
 
 - Read-only discovery: `list`, `get`, and `search`
