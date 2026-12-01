@@ -12,6 +12,35 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
+First public release.
+
+### Added
+
+- `crowprims-controllers` crate: the `controllers/v0` contract for operating
+  owned native coding-harness attachments, with JSON Schema 2020-12
+  contracts, a versioned semantic validation layer, sterile fixtures and an
+  evidence packet. Protocol adapters are opt-in features
+  (`codex-app-server`, `acp`, `opencode-http`, `claude-stream-json`); the
+  default build has no adapter dependencies. The census crates and CLI stay
+  observation-only and do not depend on it. Boundary recorded in ADR-0001.
+- Signed releases: GPG-signed annotated tags, prebuilt CLI archives for five
+  platforms, a source archive, a CycloneDX SBOM, and `SHA256SUMS` /
+  `SHA512SUMS` manifests signed with both minisign and OpenPGP. Public keys
+  and fingerprint anchors are committed under `docs/security/` and `keys/`;
+  see `docs/security/README.md` for verification. Policy recorded in ADR-0002.
+
+### Changed
+
+- Minimum supported Rust version is now 1.89.0.
+- Dependency refresh, including `rsfulmen` 0.2.1 and `rusqlite` 0.43.
+
+### Security
+
+- `cargo-deny` carries one dated advisory ignore, `RUSTSEC-2024-0449`
+  (`unsafe-libyaml`, unmaintained, no patched release).
+
 ## 0.3.1 - 2026-09-18
 
 ### Added
@@ -60,4 +89,5 @@ First release slice. Observation only.
 - Provisional `v0` JSON schemas, driver-boundary decision record,
   five-cell native CI.
 
-[Unreleased]: https://github.com/lanytehq/crowprims/commits/main
+[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.0

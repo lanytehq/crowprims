@@ -163,6 +163,12 @@ different machine or clone must agree with any other publisher, outside this
 tooling, that only one of them works on the tag. A lock left by a crashed run names its process and host; remove it
 only after confirming nothing else is running.
 
+Publish one version at a time. `make release-publish` marks the release
+`--latest`, and "latest" is repository-wide, so the per-tag lock does not
+order two versions. Finish one version (published, read back, and its
+`dist/release.record` retained outside the staging directory) before you
+publish a later version that will become latest.
+
 Run from the trusted operator checkout of the tagged commit; release steps
 read the tagged commit as inert git objects, and the asset declaration
 (`scripts/release-common.sh`, `config/release/binary-platforms.txt`) must equal
