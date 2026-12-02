@@ -156,12 +156,22 @@ emit() { if [[ -n "$filter" ]]; then jq -r "$filter"; else cat; fi; }
 case "$1 $2" in
 'repo view') echo lanytehq/crowprims ;;
 'release view')
+	# Like GitHub: a draft is found by its tag here, unlike the
+	# get-release-by-tag endpoint below.
+	[[ "${API_DOWN:-0}" != always ]] || { echo 'HTTP 503' >&2; exit 1; }
+	[[ "${API_DOWN:-0}" != 1 || "$published" == false ]] || { echo 'HTTP 503' >&2; exit 1; }
 	draft=true
 	[[ "$published" == false && "${PUBLIC:-0}" != 1 ]] || draft=false
-	python3 - "$FIXTURE_REMOTE" "${BAD_TARGET:-$FIXTURE_COMMIT}" "$draft" <<'PY'
-import json, pathlib, sys
-print(json.dumps({"tagName": "v1.2.3", "targetCommitish": sys.argv[2], "isDraft": sys.argv[3] == "true",
-                  "assets": [{"name": p.name} for p in sorted(pathlib.Path(sys.argv[1]).iterdir())]}))
+	prerelease="${PRERELEASE:-false}"
+	[[ "$published" == true ]] || prerelease="${DRAFT_PRERELEASE:-false}"
+	python3 - "$FIXTURE_REMOTE" "${BAD_TARGET:-$FIXTURE_COMMIT}" "$draft" "$prerelease" <<'PY' | emit
+import json, os, pathlib, sys
+remote, target, draft, prerelease = sys.argv[1:]
+notes = pathlib.Path(remote) / "release-notes-v1.2.3.md"
+body = os.environ.get("DRAFT_BODY", notes.read_text() if notes.is_file() else "")
+print(json.dumps({"tagName": "v1.2.3", "targetCommitish": target, "isDraft": draft == "true",
+                  "isPrerelease": prerelease == "true", "body": body,
+                  "assets": [{"name": p.name} for p in sorted(pathlib.Path(remote).iterdir())]}))
 PY
 	;;
 'release download')
@@ -181,6 +191,8 @@ PY
 'api repos/lanytehq/crowprims/releases/tags/v1.2.3')
 	[[ "${API_DOWN:-0}" != always ]] || { echo 'HTTP 503' >&2; exit 1; }
 	[[ "${API_DOWN:-0}" != 1 || "$published" == false ]] || { echo 'HTTP 503' >&2; exit 1; }
+	# Like GitHub: this endpoint does not return a draft.
+	[[ "$published" == true ]] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
 	draft=true
 	target="${BAD_TARGET:-$FIXTURE_COMMIT}"
 	if [[ "$published" == true ]]; then draft=false; target="${AFTER_TARGET:-$FIXTURE_COMMIT}"; fi

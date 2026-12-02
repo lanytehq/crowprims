@@ -54,7 +54,9 @@ in_child() {
 
 # A release that is already published is never edited again: the actual state
 # is read first, and a published release goes straight to verification.
-state="$(release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" --jq .draft 2>/dev/null)" || {
+# GitHub's get-release-by-tag endpoint answers 404 for a draft, so the state is
+# read with the CLI's release view, which also resolves a draft by its tag.
+state="$(release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" || {
 	echo "error: release $tag state could not be read before publication" >&2
 	echo "outcome=publication-unknown cause=release $tag state could not be read before publication" >&2
 	exit 12
