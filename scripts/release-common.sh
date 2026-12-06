@@ -445,12 +445,14 @@ verify_draft_metadata() (
     }
     scratch="$(mktemp -d "${TMPDIR:-/tmp}/crowprims-draft.XXXXXX")"
     trap 'rm -rf "$scratch"' EXIT
-    release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" >"$scratch/release.json"
-    [[ "$(jq -r '.draft' "$scratch/release.json")" == true ]] || {
+    # Not the get-release-by-tag endpoint: it answers 404 for a draft.
+    release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" \
+        --json isDraft,isPrerelease,body >"$scratch/release.json"
+    [[ "$(jq -r '.isDraft' "$scratch/release.json")" == true ]] || {
         echo "error: release $tag is not a draft" >&2
         return 1
     }
-    [[ "$(jq -r '.prerelease' "$scratch/release.json")" == false ]] || {
+    [[ "$(jq -r '.isPrerelease' "$scratch/release.json")" == false ]] || {
         echo "error: draft $tag prerelease flag differs from the declared intent (false)" >&2
         return 1
     }

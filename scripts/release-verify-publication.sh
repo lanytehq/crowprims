@@ -83,6 +83,13 @@ trap 'rm -rf "$scratch"' EXIT
 # The release object, read by tag. Unreadable is unknown, never assumed.
 if ! release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" >"$scratch/release.json" 2>"$scratch/err" ||
 	! jq -e 'type == "object"' "$scratch/release.json" >/dev/null 2>&1; then
+	# This endpoint answers 404 while the release is still a draft; only a
+	# draft that the CLI's release view finds by its tag turns that 404 into
+	# "still a draft".
+	if grep -q 'HTTP 404' "$scratch/err" &&
+		[[ "$(release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == true ]]; then
+		outcome 11 publication-failed "release $tag is still a draft"
+	fi
 	outcome 12 publication-unknown "release $tag state could not be read"
 fi
 draft="$(jq -r '.draft' "$scratch/release.json")"

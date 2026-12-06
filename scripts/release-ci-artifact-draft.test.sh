@@ -75,8 +75,14 @@ case "$1 $2" in
    *) exit 1 ;;
   esac ;;
  'api repos/lanytehq/crowprims/releases/tags/v1.2.3')
-  [[ "${RELEASE_EXISTS:-0}" == 0 ]] || { echo '{}'; exit 0; }
+  # Like GitHub: this endpoint answers 404 for a draft.
+  [[ "${RELEASE_EXISTS:-0}" != 1 ]] || { echo '{}'; exit 0; }
   [[ "${API_UNKNOWN:-0}" == 0 ]] && echo 'gh: Not Found (HTTP 404)' >&2 || echo 'gh: Forbidden (HTTP 403)' >&2
+  exit 1 ;;
+ 'release view')
+  # Like GitHub: a published release or a draft is found by its tag.
+  [[ "${RELEASE_EXISTS:-0}" == 0 ]] || { echo '{"tagName":"v1.2.3"}'; exit 0; }
+  [[ "${API_UNKNOWN:-0}" == 0 ]] && echo 'release not found' >&2 || echo 'HTTP 403: Resource not accessible by personal access token' >&2
   exit 1 ;;
  'release create') echo created ;;
  *) exit 1 ;;
@@ -159,6 +165,9 @@ grep -E "^release create v1\\.2\\.3 .*--verify-tag --draft --target $FIXTURE_COM
 }
 fail env MOVED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 fail env RELEASE_EXISTS=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+# An existing draft is not absence, although the get-release-by-tag endpoint
+# answers 404 for it.
+fail env RELEASE_EXISTS=draft ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 fail env API_UNKNOWN=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 sed 's/object=1111111111111111111111111111111111111111/object=3333333333333333333333333333333333333333/' "$scratch/assets.anchor" >"$scratch/changed"
 cp "$scratch/changed" "$scratch/assets.anchor"

@@ -15,12 +15,15 @@ tag="$(release_tag)"
 "$root/scripts/validate-release-assets.sh" "$directory" checksummed
 "$root/scripts/verify-checksums.sh" "$directory"
 "$root/scripts/verify-staged-public.sh" "$directory"
-# A 404 is the only absence proof. Transport/auth failures are not absence.
-if release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/tags/$tag" >/dev/null 2>"$directory.draft-error"; then
+# The CLI's release view finds a published release or a draft by its tag (the
+# get-release-by-tag endpoint answers 404 for a draft, so it cannot prove
+# absence). Its "release not found" is the only absence proof;
+# transport/auth failures are not absence.
+if release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" --json tagName >/dev/null 2>"$directory.draft-error"; then
     echo 'error: release already exists' >&2
     exit 1
 fi
-grep -q 'HTTP 404' "$directory.draft-error" || {
+grep -qx 'release not found' "$directory.draft-error" || {
     echo 'error: release absence unknown' >&2
     exit 1
 }
