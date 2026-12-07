@@ -41,7 +41,7 @@ Those limits apply to `crowprims`, `crowprims-sessions`, and the CLI. The worksp
 Pin a git tag (not on crates.io):
 
 ```toml
-crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.4.0" }
+crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.4.1" }
 ```
 
 Official tags are GPG-signed. `SHA256SUMS` and `SHA512SUMS` are each signed with minisign and OpenPGP. Read [docs/security/README.md](docs/security/README.md) before trusting a download.

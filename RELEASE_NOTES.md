@@ -8,12 +8,14 @@
 
 ---
 
-## v0.4.0
+## v0.4.1
 
 First public release. crowprims is a host-side census of coding-harness
 sessions: a library plus a diagnostic CLI that reads the content-free session
 metadata Claude Code, Codex, Grok, and OpenCode leave on the host.
 Pre-1.0: APIs may still move. Pin a git tag, not a crates.io version.
+
+Version 0.4.0 was tagged but not published; this release supersedes it.
 
 ### Highlights
 
@@ -41,8 +43,13 @@ Pre-1.0: APIs may still move. Pin a git tag, not a crates.io version.
   (`unsafe-libyaml`, unmaintained, no patched release); crowprims has no YAML
   call sites.
 
+### Fixed
+
+- Release tooling reads a draft release's state with `gh release view`.
+  GitHub's get-release-by-tag endpoint does not return drafts.
+
 ### Install
 
 ```toml
-crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.4.0" }
+crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.4.1" }
 ```
