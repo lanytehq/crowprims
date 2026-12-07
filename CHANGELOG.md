@@ -12,9 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-11-30
+## [0.4.1] - 2026-12-07
 
-First public release.
+First public release. Version 0.4.0 was tagged but not published; its
+changes are included here.
 
 ### Added
 
@@ -35,6 +36,11 @@ First public release.
 
 - Minimum supported Rust version is now 1.89.0.
 - Dependency refresh, including `rsfulmen` 0.2.1 and `rusqlite` 0.43.
+
+### Fixed
+
+- Release tooling reads a draft release's state with `gh release view`.
+  GitHub's get-release-by-tag endpoint does not return drafts.
 
 ### Security
 
@@ -89,5 +95,5 @@ First release slice. Observation only.
 - Provisional `v0` JSON schemas, driver-boundary decision record,
   five-cell native CI.
 
-[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.0
+[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.1
