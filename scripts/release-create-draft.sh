@@ -15,22 +15,32 @@ tag="$(release_tag)"
 "$root/scripts/validate-release-assets.sh" "$directory" checksummed
 "$root/scripts/verify-checksums.sh" "$directory"
 "$root/scripts/verify-staged-public.sh" "$directory"
-# The CLI's release view finds a published release or a draft by its tag (the
-# get-release-by-tag endpoint answers 404 for a draft, so it cannot prove
-# absence). Its "release not found" is the only absence proof;
-# transport/auth failures are not absence.
-if release_gh release view "$tag" --repo "$CROWPRIMS_REPOSITORY" --json tagName >/dev/null 2>"$directory.draft-error"; then
-    echo 'error: release already exists' >&2
-    exit 1
-fi
-grep -qx 'release not found' "$directory.draft-error" || {
-    echo 'error: release absence unknown' >&2
-    exit 1
-}
-rm -f "$directory.draft-error"
-files=()
-while IFS= read -r name; do files+=("$directory/$name"); done < <(release_checksummed_assets)
 require_published_anchor "$directory"
 commit="$(awk -F= '$1=="commit" {print $2}' "$directory.anchor")"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+    echo 'error: anchored commit is not a full SHA' >&2
+    exit 1
+}
+# Absence is proven only from the complete release list, which includes drafts
+# only for an identity with push access. Neither the get-release-by-tag
+# endpoint (404 for a draft) nor the CLI's release view (which reports "release
+# not found" when its draft lookup fails) proves absence. Any listing failure,
+# including on a later page, is not absence. An untagged draft targeting the
+# anchored commit counts as existing.
+[[ "$(release_gh api "repos/$CROWPRIMS_REPOSITORY" --jq .permissions.push 2>/dev/null)" == true ]] || {
+    echo 'error: release absence unknown: this GitHub identity cannot see drafts' >&2
+    exit 1
+}
+existing="$(release_gh api --paginate "repos/$CROWPRIMS_REPOSITORY/releases?per_page=100" --jq \
+    "if type == \"array\" then .[] | select(.tag_name == \"$tag\" or (.draft == true and (.tag_name | startswith(\"untagged-\")) and .target_commitish == \"$commit\")) | .id else error(\"not a release list\") end")" || {
+    echo 'error: release absence unknown: the release list could not be read' >&2
+    exit 1
+}
+[[ -z "$existing" ]] || {
+    echo 'error: a release or draft for this tag already exists, or an untagged draft targets its commit' >&2
+    exit 1
+}
+files=()
+while IFS= read -r name; do files+=("$directory/$name"); done < <(release_checksummed_assets)
 release_gh release create "$tag" --repo "$CROWPRIMS_REPOSITORY" --verify-tag --draft --target "$commit" \
     --title "$tag" --notes-file "$directory/release-notes-$tag.md" ${files[@]+"${files[@]}"}

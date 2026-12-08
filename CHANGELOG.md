@@ -39,8 +39,9 @@ changes are included here.
 
 ### Fixed
 
-- Release tooling reads a draft release's state with `gh release view`.
-  GitHub's get-release-by-tag endpoint does not return drafts.
+- Release tooling reads a draft release's state with `gh release view`, and
+  proves a release absent only from the complete release list read with push
+  access. GitHub's get-release-by-tag endpoint does not return drafts.
 
 ### Security
 

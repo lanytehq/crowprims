@@ -31,6 +31,13 @@ cat >"$scratch/bin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$FIXTURE_CALLS"
+# out JSON ARGS...: print JSON, or apply the --jq filter like the CLI (raw strings).
+out() {
+  local json="$1" filter=''
+  shift
+  while (($#)); do [[ "$1" != --jq ]] || filter="$2"; shift; done
+  if [[ -n "$filter" ]]; then jq -r "$filter" <<<"$json"; else printf '%s\n' "$json"; fi
+}
 case "$1 $2" in
  'run list')
   [[ "${MULTIPLE:-0}" == 0 ]] && echo '[7]' || echo '[7,8]' ;;
@@ -79,8 +86,29 @@ case "$1 $2" in
   [[ "${RELEASE_EXISTS:-0}" != 1 ]] || { echo '{}'; exit 0; }
   [[ "${API_UNKNOWN:-0}" == 0 ]] && echo 'gh: Not Found (HTTP 404)' >&2 || echo 'gh: Forbidden (HTTP 403)' >&2
   exit 1 ;;
+ 'api repos/lanytehq/crowprims')
+  # Like GitHub: this identity's permissions on the repository.
+  [[ "${API_UNKNOWN:-0}" == 0 ]] || { echo 'gh: Forbidden (HTTP 403)' >&2; exit 1; }
+  [[ "${NO_PUSH:-0}" == 0 ]] && push=true || push=false
+  out "{\"permissions\":{\"push\":$push}}" "$@" ;;
+ 'api --paginate')
+  # Like GitHub: the release list carries drafts only for an identity with push
+  # access. LIST_FAILS: the first page is printed, a later page fails.
+  [[ "$3" == 'repos/lanytehq/crowprims/releases?per_page=100' ]] || exit 1
+  [[ "${API_UNKNOWN:-0}" == 0 ]] || { echo 'gh: Forbidden (HTTP 403)' >&2; exit 1; }
+  list='[{"id":9,"tag_name":"v1.2.2","draft":false,"target_commitish":"main"}'
+  case "${RELEASE_EXISTS:-0}" in
+   1) list+=',{"id":1,"tag_name":"v1.2.3","draft":false,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
+   draft) [[ "${NO_PUSH:-0}" == 1 ]] || list+=',{"id":2,"tag_name":"v1.2.3","draft":true,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
+   untagged) [[ "${NO_PUSH:-0}" == 1 ]] || list+=',{"id":3,"tag_name":"untagged-0123abcd","draft":true,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
+  esac
+  out "$list]" "$@"
+  [[ "${LIST_FAILS:-0}" == 0 ]] || { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; } ;;
  'release view')
-  # Like GitHub: a published release or a draft is found by its tag.
+  # Like GitHub CLI 2.104: a published release or a draft is found by its tag,
+  # but when the get-release-by-tag lookup answers 404 and the draft lookup
+  # fails (MIXED), it reports "release not found" although a draft exists.
+  [[ "${MIXED:-0}" == 0 ]] || { echo 'release not found' >&2; exit 1; }
   [[ "${RELEASE_EXISTS:-0}" == 0 ]] || { echo '{"tagName":"v1.2.3"}'; exit 0; }
   [[ "${API_UNKNOWN:-0}" == 0 ]] && echo 'release not found' >&2 || echo 'HTTP 403: Resource not accessible by personal access token' >&2
   exit 1 ;;
@@ -163,12 +191,29 @@ grep -E "^release create v1\\.2\\.3 .*--verify-tag --draft --target $FIXTURE_COM
     echo 'error: draft not created against the anchored commit' >&2
     exit 1
 }
-fail env MOVED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
-fail env RELEASE_EXISTS=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+# no_create ARGS...: the draft step must fail without any create request.
+no_create() {
+    local before
+    before="$(wc -l <"$scratch/calls")"
+    fail "$@"
+    if tail -n "+$((before + 1))" "$scratch/calls" | grep -q '^release create'; then
+        echo "error: draft created without an absence proof: $*" >&2
+        exit 1
+    fi
+}
+no_create env MOVED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env RELEASE_EXISTS=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 # An existing draft is not absence, although the get-release-by-tag endpoint
-# answers 404 for it.
-fail env RELEASE_EXISTS=draft ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
-fail env API_UNKNOWN=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+# answers 404 for it and the CLI's view can report "release not found" when its
+# draft lookup fails.
+no_create env RELEASE_EXISTS=draft ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env RELEASE_EXISTS=draft MIXED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env RELEASE_EXISTS=untagged ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+# Without push access the list hides drafts, so it proves nothing.
+no_create env RELEASE_EXISTS=draft NO_PUSH=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env NO_PUSH=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env LIST_FAILS=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env API_UNKNOWN=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 sed 's/object=1111111111111111111111111111111111111111/object=3333333333333333333333333333333333333333/' "$scratch/assets.anchor" >"$scratch/changed"
 cp "$scratch/changed" "$scratch/assets.anchor"
 fail ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
