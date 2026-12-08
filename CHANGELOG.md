@@ -45,6 +45,8 @@ changes are included here.
 
 ### Security
 
+- `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659.
 - `cargo-deny` carries one dated advisory ignore, `RUSTSEC-2024-0449`
   (`unsafe-libyaml`, unmaintained, no patched release).
 
