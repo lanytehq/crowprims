@@ -39,11 +39,14 @@ changes are included here.
 
 ### Fixed
 
-- Release tooling reads a draft release's state with `gh release view`.
-  GitHub's get-release-by-tag endpoint does not return drafts.
+- Release tooling reads a draft release's state with `gh release view`, and
+  proves a release absent only from the complete release list read with push
+  access. GitHub's get-release-by-tag endpoint does not return drafts.
 
 ### Security
 
+- `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659.
 - `cargo-deny` carries one dated advisory ignore, `RUSTSEC-2024-0449`
   (`unsafe-libyaml`, unmaintained, no patched release).
 
