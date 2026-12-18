@@ -468,7 +468,7 @@ fn warning_sample_is_capped_without_losing_normalization_counts() {
 #[test]
 fn one_harness_exhaustion_does_not_steal_another_share() {
     let home = FixtureHome::new().unwrap();
-    for index in 0..5 {
+    for index in 0..8 {
         home.write(
             format!("claude/project/irrelevant-{index}.jsonl"),
             b"content",
@@ -486,7 +486,7 @@ fn one_harness_exhaustion_does_not_steal_another_share() {
     query
         .source_roots
         .insert(Harness::Grok, canonical.join("grok"));
-    query.limits.max_entries = 6;
+    query.limits.max_entries = 12;
     query.cwd = Some(CensusCwd {
         path: work_path().into(),
         mode: CensusCwdMode::Exact,
@@ -496,11 +496,228 @@ fn one_harness_exhaustion_does_not_steal_another_share() {
         .unwrap();
     assert!(!report.examination_complete);
     assert_eq!(report.matched_total, None);
-    assert_eq!(report.coverage[0].allocated.entries, 3);
+    assert_eq!(report.coverage[0].allocated.entries, 6);
     assert_eq!(report.coverage[0].reasons, ["entries_limit"]);
     assert_eq!(report.coverage[0].accepted_candidates, 0);
+    assert_eq!(report.coverage.len(), 2);
     assert!(report.coverage[1].complete);
     assert_eq!(report.coverage[1].accepted_candidates, 1);
+}
+
+#[test]
+fn recovery_census_scans_grok_sqlite_root() {
+    let home = FixtureHome::new().unwrap();
+    let ah_root = home.path().join("grok-sqlite");
+    fs::create_dir_all(ah_root.join("sessions/grok2-rec")).unwrap();
+    let c_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_data
+        .execute_batch(&format!(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHostDaemon:execConfig:grok2-rec',
+                 '{{\"workspacePaths\":[\"{}/proj\"]}}'
+             );",
+            work_path()
+        ))
+        .unwrap();
+    drop(c_data);
+    let c_sess = Connection::open(ah_root.join("sessions/grok2-rec/session.sqlite")).unwrap();
+    c_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:sessionManifest',
+                 '{\"sessionId\":\"grok2-rec\",\"createdAtMs\":1788084000000}'
+             );
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:listingProjection',
+                 '{\"title\":\"secret\",\"updatedAtMs\":1788087600000}'
+             );",
+        )
+        .unwrap();
+    drop(c_sess);
+
+    let mut query = request(
+        Harness::Grok,
+        home.path().canonicalize().unwrap().join("grok-sqlite"),
+    );
+    query.cwd = Some(CensusCwd {
+        path: work_path().into(),
+        mode: CensusCwdMode::Subtree,
+    });
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(report.examination_complete, "{:?}", report.coverage);
+    assert_eq!(report.matched_total, Some(1));
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].record.driver, "grok-sqlite-v1");
+    assert_eq!(report.sessions[0].record.session_id, "grok2-rec");
+    report.validate(&query, &registry).unwrap();
+}
+
+#[test]
+fn recovery_census_includes_directory_only_grok_sqlite_sessions() {
+    let home = FixtureHome::new().unwrap();
+    let ah_root = home.path().join("grok-sqlite-dironly");
+    fs::create_dir_all(ah_root.join("sessions/dir-only")).unwrap();
+    let c_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_data
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    drop(c_data);
+    let c_sess = Connection::open(ah_root.join("sessions/dir-only/session.sqlite")).unwrap();
+    c_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:sessionManifest',
+                 '{\"sessionId\":\"dir-only\",\"createdAtMs\":1788084000000}'
+             );
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:listingProjection',
+                 '{\"title\":\"secret\",\"updatedAtMs\":1788087600000}'
+             );",
+        )
+        .unwrap();
+    drop(c_sess);
+
+    let query = request(
+        Harness::Grok,
+        home.path()
+            .canonicalize()
+            .unwrap()
+            .join("grok-sqlite-dironly"),
+    );
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(report.examination_complete, "{:?}", report.coverage);
+    assert_eq!(report.matched_total, Some(1));
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].record.session_id, "dir-only");
+    assert_eq!(report.sessions[0].record.driver, "grok-sqlite-v1");
+    report.validate(&query, &registry).unwrap();
+}
+
+#[test]
+fn recovery_census_does_not_halve_legacy_grok_budget_across_noop_sqlite_driver() {
+    let home = FixtureHome::new().unwrap();
+    for idx in 0..8 {
+        home.write(
+            format!(
+                "legacy-grok/{}/sess-{idx}/summary.json",
+                encoded_work_path()
+            ),
+            b"{}",
+        )
+        .unwrap();
+    }
+    let mut query = request(
+        Harness::Grok,
+        home.path().canonicalize().unwrap().join("legacy-grok"),
+    );
+    query.limits.max_candidates = 10;
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(report.examination_complete, "{:?}", report.coverage);
+    assert_eq!(report.matched_total, Some(8));
+    assert_eq!(report.sessions.len(), 8);
+    assert_eq!(report.coverage.len(), 1);
+    assert_eq!(
+        report.coverage[0].driver.as_deref(),
+        Some("grok-session-directory-v1")
+    );
+    assert_eq!(report.coverage[0].allocated.candidates, 10);
+    report.validate(&query, &registry).unwrap();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recovery_census_refuses_non_directory_entry_under_grok_sqlite_sessions_and_checks_per_driver_allocations(
+) {
+    let home = FixtureHome::new().unwrap();
+    let ah_root = home.path().join("grok-sqlite-file");
+    fs::create_dir_all(ah_root.join("sessions")).unwrap();
+    let c_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_data
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    drop(c_data);
+    fs::write(ah_root.join("sessions/not-a-dir"), b"stray file").unwrap();
+
+    let query = request(
+        Harness::Grok,
+        home.path().canonicalize().unwrap().join("grok-sqlite-file"),
+    );
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(!report.examination_complete, "{:?}", report.coverage);
+    assert!(report.sessions.is_empty(), "{:?}", report.sessions);
+    assert_eq!(report.matched_total, None);
+    assert!(report.coverage[0].reasons.contains(&"source_refused"));
+    report.validate(&query, &registry).unwrap();
+
+    // Also verify dual-store Grok root (~/.grok with both agent-host/ and sessions/)
+    // enforces exact per-driver allocated equality in from_json (rejecting sum-preserving rewrites).
+    let dual_root = home.path().join("dual-grok");
+    fs::create_dir_all(dual_root.join("agent-host")).unwrap();
+    fs::create_dir_all(dual_root.join("sessions")).unwrap();
+    let dual_db = Connection::open(dual_root.join("agent-host/data.sqlite")).unwrap();
+    dual_db
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    drop(dual_db);
+    let dual_query = request(
+        Harness::Grok,
+        home.path().canonicalize().unwrap().join("dual-grok"),
+    );
+    let dual_report = registry
+        .recovery_census(&dual_query, &Cancellation::default())
+        .unwrap();
+    assert_eq!(dual_report.coverage.len(), 2);
+    let mut json_val: serde_json::Value =
+        serde_json::from_slice(&serde_json::to_vec(&dual_report).unwrap()).unwrap();
+    let total_cand = dual_query.limits.max_candidates;
+    json_val["coverage"][0]["allocated"]["candidates"] = serde_json::json!(total_cand - 1);
+    json_val["coverage"][1]["allocated"]["candidates"] = serde_json::json!(1);
+    assert!(
+        RecoveryCensusReport::from_json(
+            &serde_json::to_vec(&json_val).unwrap(),
+            &dual_query,
+            &registry,
+        )
+        .is_err(),
+        "sum-preserving per-driver allocation rewrite must fail validation"
+    );
+
+    // Zero-share second driver on a dual-store Grok root stays executed=false / budget_unallocated.
+    let mut zero_share_query = dual_query.clone();
+    zero_share_query.limits.max_candidates = 1;
+    let zero_report = registry
+        .recovery_census(&zero_share_query, &Cancellation::default())
+        .unwrap();
+    assert_eq!(zero_report.coverage.len(), 2);
+    assert!(zero_report.coverage[0].executed);
+    assert!(!zero_report.coverage[1].executed);
+    assert!(!zero_report.coverage[1].complete);
+    assert_eq!(zero_report.coverage[1].reasons, ["budget_unallocated"]);
+    assert!(!zero_report.examination_complete);
+    zero_report.validate(&zero_share_query, &registry).unwrap();
+
+    // Stored single-driver report bytes remain valid under from_json even after
+    // the source root is deleted or reshaped on disk (stateless validation).
+    let single_bytes = serde_json::to_vec(&report).unwrap();
+    fs::remove_dir_all(&ah_root).unwrap();
+    RecoveryCensusReport::from_json(&single_bytes, &query, &registry).unwrap();
+    fs::create_dir_all(ah_root.join("sessions")).unwrap();
+    RecoveryCensusReport::from_json(&single_bytes, &query, &registry).unwrap();
 }
 
 #[test]
@@ -856,4 +1073,196 @@ fn windows_paths_are_not_native_absolute_paths_on_unix() {
         .join("../../schemas/crowprims/v0/examples");
     let bytes = fs::read(schema_root.join("recovery-census-windows-request.json")).unwrap();
     assert!(RecoveryCensusRequest::from_json(&bytes).is_err());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recovery_grok_sqlite_enforces_single_file_scope_and_missing_index_consistency() {
+    let home = FixtureHome::new().unwrap();
+    let dot_grok = home.path().join("dot-grok");
+    let ah_root = dot_grok.join("agent-host");
+    fs::create_dir_all(ah_root.join("sessions/idx-sess")).unwrap();
+    fs::create_dir_all(ah_root.join("sessions/dir-only")).unwrap();
+
+    let data_db = ah_root.join("data.sqlite");
+    let c_data = Connection::open(&data_db).unwrap();
+    c_data
+        .execute_batch(&format!(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHostDaemon:execConfig:idx-sess',
+                 '{{\"workspacePaths\":[\"{}/idx\"]}}'
+             );",
+            work_path()
+        ))
+        .unwrap();
+    drop(c_data);
+
+    for (sid, created_ms, updated_ms) in [
+        ("idx-sess", 1_788_084_000_000_i64, 1_788_087_600_000_i64),
+        ("dir-only", 1_788_085_000_000_i64, 1_788_088_600_000_i64),
+    ] {
+        let c_sess =
+            Connection::open(ah_root.join(format!("sessions/{sid}/session.sqlite"))).unwrap();
+        c_sess
+            .execute_batch(&format!(
+                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO ItemTable VALUES (
+                     'agentHost:sessionManifest',
+                     '{{\"sessionId\":\"{sid}\",\"createdAtMs\":{created_ms}}}'
+                 );
+                 INSERT INTO ItemTable VALUES (
+                     'agentHost:listingProjection',
+                     '{{\"title\":\"secret\",\"updatedAtMs\":{updated_ms}}}'
+                 );"
+            ))
+            .unwrap();
+        drop(c_sess);
+    }
+
+    let canonical = home.path().canonicalize().unwrap();
+    let registry = DriverRegistry::with_default_drivers();
+
+    // 1) File-shaped `source_roots[Grok] = .../data.sqlite`: strictly single-file scope!
+    // Never opens sibling `sessions/<sid>/session.sqlite` (so `dir-only` is omitted and
+    // `idx-sess` has no per-session timestamps and locator == `data.sqlite`).
+    let file_query = request(
+        Harness::Grok,
+        canonical.join("dot-grok/agent-host/data.sqlite"),
+    );
+    let file_report = registry
+        .recovery_census(&file_query, &Cancellation::default())
+        .unwrap();
+    assert!(
+        file_report.examination_complete,
+        "{:?}",
+        file_report.coverage
+    );
+    assert_eq!(file_report.sessions.len(), 1);
+    assert_eq!(file_report.sessions[0].record.session_id, "idx-sess");
+    assert!(file_report.sessions[0].record.created_at.is_none());
+    assert!(file_report.sessions[0].record.updated_at.is_none());
+    assert_eq!(
+        file_report.sessions[0].record.source.locator,
+        canonical.join("dot-grok/agent-host/data.sqlite")
+    );
+    file_report.validate(&file_query, &registry).unwrap();
+
+    // 2) Directory-shaped `source_roots[Grok] = .../agent-host`: compound scope recovers both!
+    let dir_query = request(Harness::Grok, canonical.join("dot-grok/agent-host"));
+    let dir_report = registry
+        .recovery_census(&dir_query, &Cancellation::default())
+        .unwrap();
+    assert!(dir_report.examination_complete);
+    assert_eq!(dir_report.sessions.len(), 2);
+    assert!(dir_report.sessions[0].record.updated_at.is_some());
+
+    // 3) Remove `data.sqlite`: BOTH direct `.../agent-host` AND parent `.../dot-grok` must select
+    // `grok-sqlite-v1`, report `examination_complete == false` (`source_missing`), and recover `dir-only`!
+    fs::remove_file(&data_db).unwrap();
+    for root in [
+        canonical.join("dot-grok/agent-host"),
+        canonical.join("dot-grok"),
+    ] {
+        let q = request(Harness::Grok, root.clone());
+        let r = registry
+            .recovery_census(&q, &Cancellation::default())
+            .unwrap();
+        assert!(
+            !r.examination_complete,
+            "missing data.sqlite on {} must not claim complete: {:?}",
+            root.display(),
+            r.coverage
+        );
+        assert_eq!(r.coverage.len(), 1);
+        assert_eq!(r.coverage[0].driver.as_deref(), Some("grok-sqlite-v1"));
+        assert_eq!(r.coverage[0].reasons, ["source_missing"]);
+        assert_eq!(r.sessions.len(), 2);
+        assert_eq!(r.sessions[0].record.session_id, "dir-only");
+        assert_eq!(r.sessions[1].record.session_id, "idx-sess");
+        r.validate(&q, &registry).unwrap();
+    }
+}
+
+#[test]
+fn mixed_grok_root_report_decodes_statelessly_after_root_move_and_exposes_driver_set_coverage() {
+    use std::collections::BTreeSet;
+
+    let home = FixtureHome::new().unwrap();
+    let mixed = home.path().join("mixed-grok");
+    fs::create_dir_all(mixed.join("agent-host/sessions/g2")).unwrap();
+    home.write(
+        format!(
+            "mixed-grok/sessions/{}/g1/summary.json",
+            encoded_work_path()
+        ),
+        b"{}",
+    )
+    .unwrap();
+    let c_data = Connection::open(mixed.join("agent-host/data.sqlite")).unwrap();
+    c_data
+        .execute_batch(&format!(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHostDaemon:execConfig:g2',
+                 '{{\"workspacePaths\":[\"{}/g2\"]}}'
+             );",
+            work_path()
+        ))
+        .unwrap();
+    drop(c_data);
+    let c_sess = Connection::open(mixed.join("agent-host/sessions/g2/session.sqlite")).unwrap();
+    c_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:listingProjection',
+                 '{\"updatedAtMs\":1788087600000}'
+             );",
+        )
+        .unwrap();
+    drop(c_sess);
+
+    let canonical = home.path().canonicalize().unwrap();
+    let registry = DriverRegistry::with_default_drivers();
+    let query = request(Harness::Grok, canonical.join("mixed-grok"));
+    let mixed_report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(mixed_report.examination_complete);
+    assert_eq!(mixed_report.sessions.len(), 2);
+    assert_eq!(mixed_report.coverage.len(), 2);
+    let mixed_bytes = serde_json::to_vec(&mixed_report).unwrap();
+
+    // Also emit a genuine single-driver legacy-only report after moving `agent-host` away,
+    // then move the entire `mixed-grok` root to an archive location.
+    let single_only_dir = home.path().join("moved-agent-host");
+    fs::rename(mixed.join("agent-host"), &single_only_dir).unwrap();
+    let single_driver_report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert_eq!(single_driver_report.coverage.len(), 1);
+    let single_driver_bytes = serde_json::to_vec(&single_driver_report).unwrap();
+
+    fs::rename(&mixed, home.path().join("archived-mixed-grok")).unwrap();
+
+    // Both stored reports decode statelessly after `mixed-grok` no longer exists on disk,
+    // and comparing `coverage` driver IDs distinguishes the 2-driver scan from the 1-driver subset.
+    let decoded_mixed = RecoveryCensusReport::from_json(&mixed_bytes, &query, &registry).unwrap();
+    let expected_drivers = BTreeSet::from(["grok-sqlite-v1", "grok-session-directory-v1"]);
+    let actual_mixed_drivers: BTreeSet<&str> = decoded_mixed
+        .coverage
+        .iter()
+        .filter_map(|item| item.driver.as_deref())
+        .collect();
+    assert_eq!(actual_mixed_drivers, expected_drivers);
+
+    let decoded_single =
+        RecoveryCensusReport::from_json(&single_driver_bytes, &query, &registry).unwrap();
+    let actual_single_drivers: BTreeSet<&str> = decoded_single
+        .coverage
+        .iter()
+        .filter_map(|item| item.driver.as_deref())
+        .collect();
+    assert_ne!(actual_single_drivers, expected_drivers);
 }

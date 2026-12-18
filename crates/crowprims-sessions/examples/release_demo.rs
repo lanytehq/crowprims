@@ -50,6 +50,33 @@ fn build_fixture_home() -> FixtureHome {
         .expect("grok fixture one");
     home.write(".grok/sessions/%2Fwork%2Ftwo/two/summary.json", b"{}")
         .expect("grok fixture two");
+    let grok_ah = home.path().join(".grok/agent-host");
+    fs::create_dir_all(grok_ah.join("sessions/demo-grok2")).expect("grok sqlite dirs");
+    let grok_data = Connection::open(grok_ah.join("data.sqlite")).expect("grok data.sqlite");
+    grok_data
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHostDaemon:execConfig:demo-grok2',
+                 '{\"workspacePaths\":[\"/work/grok2\"]}'
+             );",
+        )
+        .expect("grok data rows");
+    let grok_sess = Connection::open(grok_ah.join("sessions/demo-grok2/session.sqlite"))
+        .expect("grok session.sqlite");
+    grok_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:sessionManifest',
+                 '{\"sessionId\":\"demo-grok2\",\"createdAtMs\":1788084000000}'
+             );
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:listingProjection',
+                 '{\"title\":\"demo\",\"updatedAtMs\":1788087600000}'
+             );",
+        )
+        .expect("grok session rows");
     let database = home
         .write(".local/share/opencode/opencode.db", b"")
         .expect("opencode db path");
@@ -82,10 +109,10 @@ fn main() {
     let registry = DriverRegistry::with_default_drivers();
     let request = DiscoveryRequest::new(home.path().to_path_buf());
 
-    // List: 2 + 1 + 2 + 2 records; the corrupt leaf and the bad epoch warn.
+    // List: 2 + 1 + 3 + 2 records; the corrupt leaf and the bad epoch warn.
     let report = registry.discover(&request).expect("discover");
-    assert_eq!(report.sessions.len(), 7, "{:?}", report.sessions);
-    assert_eq!(report.drivers.len(), 4);
+    assert_eq!(report.sessions.len(), 8, "{:?}", report.sessions);
+    assert_eq!(report.drivers.len(), 5);
     let codes = warning_codes(&report);
     assert!(
         codes.contains(&WarningCode::SourceUnreadable),
@@ -98,7 +125,7 @@ fn main() {
     assert!(!report.sessions_truncated);
     assert!(!report.warnings_truncated);
     println!(
-        "list: sessions=7 drivers=4 warnings={} truncated=false warnings_truncated=false",
+        "list: sessions=8 drivers=5 warnings={} truncated=false warnings_truncated=false",
         report.warnings.len()
     );
 

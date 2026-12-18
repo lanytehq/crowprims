@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-pub use drivers::{ClaudeCodeDriver, CodexDriver, GrokDriver, OpenCodeDriver};
+pub use drivers::{ClaudeCodeDriver, CodexDriver, GrokDriver, GrokSqliteDriver, OpenCodeDriver};
 pub use observation::{
     ObservationFailureCode, ObservationIdentity, ObservationLimits, ObservationOperation,
     ObservationReportWork, ObservationWork, RecoveryObservationFailure, RecoveryObservationReport,
@@ -144,7 +144,7 @@ impl DiscoveryRequest {
         self.harnesses.is_empty() || self.harnesses.contains(&harness)
     }
 
-    fn matches(&self, record: &SessionRecord) -> bool {
+    pub(crate) fn matches(&self, record: &SessionRecord) -> bool {
         if let Some(expected) = &self.working_directory {
             let Some(actual) = &record.working_directory else {
                 return false;
@@ -448,6 +448,12 @@ pub trait SessionDriver: Send + Sync {
         limits: SearchLimits,
     ) -> Result<SearchDriverOutput, DriverError>;
 
+    /// Whether this driver handles the supplied recovery source root when a
+    /// harness registers multiple coexisting format drivers.
+    fn applies_to_recovery_root(&self, _root: &Path) -> bool {
+        true
+    }
+
     /// Stream recovery census observations without retaining the whole
     /// selected universe. Unimplemented drivers are explicitly incomplete.
     fn recovery_scan(
@@ -482,6 +488,7 @@ impl DriverRegistry {
     #[must_use]
     pub fn with_default_drivers() -> Self {
         let mut registry = Self::new();
+        registry.register(GrokSqliteDriver);
         registry.register(ClaudeCodeDriver);
         registry.register(CodexDriver);
         registry.register(GrokDriver);
@@ -759,7 +766,7 @@ const MAX_WARNING_DETAIL_CHARS: usize = 256;
 /// symlinks, because matching only filters display metadata while every
 /// byte read goes through the no-follow open layer that refuses symlinked
 /// leaves.
-fn cwd_contains(requested: &Path, candidate: &Path) -> bool {
+pub(crate) fn cwd_contains(requested: &Path, candidate: &Path) -> bool {
     let (Some(requested), Some(candidate)) =
         (normalize_lexical(requested), normalize_lexical(candidate))
     else {
@@ -773,7 +780,7 @@ fn cwd_contains(requested: &Path, candidate: &Path) -> bool {
 /// Returns `None` when `..` climbs past the root: an escaped path never
 /// matches, and a requested directory that escapes matches nothing. symlinks
 /// are deliberately never resolved here; see [`cwd_contains`].
-fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+pub(crate) fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut normalized = PathBuf::new();
     for component in path.components() {

@@ -39,8 +39,12 @@ The operation does not append a second guessed home layout:
 | --- | --- | --- | --- |
 | Claude Code | directory | `.claude/projects` | `<encoded-cwd>/<session-id>.jsonl`; skip `subagents/` |
 | Codex | directory | `.codex/sessions` | `YYYY/MM/DD/rollout-*.jsonl` |
-| Grok | directory | `.grok/sessions` | `<percent-encoded-cwd>/<session-id>/summary.json` |
+| Grok | directory or regular SQLite file | `.grok` / `.grok/agent-host` / `.grok/sessions` / `data.sqlite` | Directory root: 2.x `data.sqlite` `ItemTable` + `sessions/<session-id>/session.sqlite` (and/or 1.x `<percent-encoded-cwd>/<session-id>/summary.json` under `.grok`); regular SQLite file root: `ItemTable` rows in that single file only (no sibling `sessions/` traversal) |
 | OpenCode | regular SQLite file | `.local/share/opencode/opencode.db` | `session_v2` or `session` rows in that file |
+
+Supplying a regular SQLite file path always bounds examination strictly to that
+file and its `-wal`/`-shm` sidecars; compound index-plus-directory traversal
+occurs only when the caller supplies the enclosing store directory.
 
 Native absolute paths are required (`/` on Unix; a drive-rooted or UNC path
 on Windows). Reject `.` and `..` components and Windows drive-relative paths;
@@ -75,8 +79,10 @@ limits: `max_entries`, `max_metadata_reads`, `max_candidates`, and
 `max_metadata_bytes`. Use integer division, with the remainder assigned in
 canonical harness order
 (`claude-code`, `codex`, `grok`, `opencode`). Within one harness, registered
-drivers split its share equally, with the remainder assigned by descending
-priority then ascending driver ID. `max_results`, `max_warnings`,
+drivers applicable to the supplied root split its share equally, with the
+remainder assigned by descending priority then ascending driver ID (when all
+drivers of a harness decline applicability, all remain selected so missing or
+invalid roots still report explicit driver failures). `max_results`, `max_warnings`,
 `max_report_bytes`, and `max_elapsed_ms` remain global; `max_record_bytes`
 applies to each source metadata record before parsing. No redistribution
 occurs in this version. A zero share means `executed: false` and
@@ -175,7 +181,15 @@ observation interval order, coverage for every selected driver without duplicate
 `(harness, driver)` pairs, counter limits including the uncapped normalization
 counts, exact complete/reasons equivalence, sum of returned rows,
 `matched_total` nullability, output-limit flags, selection-time provenance,
-and complete/partial flag consistency. `failures` is capped by `max_warnings`;
+and complete/partial flag consistency. Live census production validates against
+the actual driver applicability observed on `source_roots` at scan start.
+Stateless report decoding (`RecoveryCensusReport::from_json` / `validate`) does
+not re-stat `source_roots` on disk — so stored reports remain decodable after
+roots move or vanish — and instead verifies exact budget-share arithmetic and
+counter invariants across the report's declared `coverage` entries (requiring at
+least one registered driver per requested harness). Consumers that need
+assurance that a particular multi-driver set was examined on a mixed root must
+compare `coverage` against their expected driver IDs. `failures` is capped by `max_warnings`;
 `warnings_truncated` records omitted diagnostics without converting a partial
 result to complete.
 

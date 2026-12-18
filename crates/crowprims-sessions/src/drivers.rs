@@ -1,14 +1,19 @@
+mod grok_sqlite;
+
+use grok_sqlite::is_direct_grok_sqlite_dir;
+pub use grok_sqlite::GrokSqliteDriver;
+
 use crate::observation::{
     ObservationFailureCode, ObservationLimits, ObservationOperation, ObservationWork,
     RecoveryObservationFailure,
 };
 use crate::recovery::{FailureCode, FailureOperation};
 use crate::{
-    driver_warning, observed_pid, path_string, Cancellation, Compatibility, DriverContext,
-    DriverDescriptor, DriverError, DriverOutput, DriverWarning, Harness, IdentityMarker,
-    IdentityMatch, MetadataProvenance, SearchDriverOutput, SearchLimits, SessionDriver,
-    SessionProvenance, SessionRecord, SessionSource, SourceKind, WarningCode, MAX_PATH_CHARS,
-    MAX_SESSION_ID_CHARS, MAX_VERSION_CHARS, SESSION_RECORD_CONTRACT,
+    cwd_contains, driver_warning, normalize_lexical, observed_pid, parse_timestamp, path_string,
+    Cancellation, Compatibility, DriverContext, DriverDescriptor, DriverError, DriverOutput,
+    DriverWarning, Harness, IdentityMarker, IdentityMatch, MetadataProvenance, SearchDriverOutput,
+    SearchLimits, SessionDriver, SessionProvenance, SessionRecord, SessionSource, SourceKind,
+    WarningCode, MAX_PATH_CHARS, MAX_SESSION_ID_CHARS, MAX_VERSION_CHARS, SESSION_RECORD_CONTRACT,
 };
 use crate::{RecoveryDriverContext, RecoveryDriverOutput, RecoveryFailure};
 use percent_encoding::percent_decode_str;
@@ -24,17 +29,22 @@ use std::time::{Duration as StdDuration, Instant};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-const DRIVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(super) const DRIVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_CODEX_METADATA_BYTES: usize = 65_536;
-const MAX_SQLITE_ROWS_PER_SESSION: usize = 4096;
+const MAX_CLAUDE_METADATA_BYTES: usize = 65_536;
+const MAX_CLAUDE_HEADER_LINES: usize = 16;
+const MAX_FILTERED_STAT_ENTRIES: usize = 65_536;
+const MAX_FILTERED_HEADER_PROBES: usize = 10_000;
+pub(super) const MAX_SQLITE_FILTER_SCAN_ROWS: usize = 50_000;
+pub(super) const MAX_SQLITE_ROWS_PER_SESSION: usize = 4096;
 
-fn recovery_reason(output: &mut RecoveryDriverOutput, reason: &'static str) {
+pub(super) fn recovery_reason(output: &mut RecoveryDriverOutput, reason: &'static str) {
     if !output.reasons.contains(&reason) {
         output.reasons.push(reason);
     }
 }
 
-fn recovery_source_failure(
+pub(super) fn recovery_source_failure(
     output: &mut RecoveryDriverOutput,
     harness: Harness,
     reason: &'static str,
@@ -52,7 +62,7 @@ fn recovery_source_failure(
     }
 }
 
-fn recovery_record(
+pub(super) fn recovery_record(
     output: &mut RecoveryDriverOutput,
     context: &RecoveryDriverContext<'_>,
     record: SessionRecord,
@@ -213,13 +223,102 @@ fn recovery_files(
         };
         let modified = metadata.modified().ok().and_then(system_time_to_rfc3339);
         let record = match harness {
-            Harness::ClaudeCode | Harness::Grok => {
-                let session_id = if harness == Harness::Grok {
-                    path.parent().and_then(Path::file_name)
+            Harness::ClaudeCode => {
+                let Some(session_id) = path.file_stem().and_then(|value| value.to_str()) else {
+                    recovery_source_failure(
+                        &mut output,
+                        harness,
+                        "source_unreadable",
+                        FailureCode::SourceUnreadable,
+                        FailureOperation::ReadMetadata,
+                        "recovery session identifier is not UTF-8",
+                    );
+                    continue;
+                };
+                let remaining = context
+                    .budget
+                    .metadata_bytes
+                    .saturating_sub(output.metadata_bytes_read);
+                let header_cap = remaining
+                    .min(context.budget.record_bytes)
+                    .min(MAX_CLAUDE_METADATA_BYTES);
+                let claude_meta = if metadata.len() == 0 || header_cap == 0 {
+                    ClaudeMetadata::default()
+                } else if let Ok(parsed) = recovery_claude_header(
+                    path,
+                    metadata.len(),
+                    header_cap,
+                    &mut output.metadata_bytes_read,
+                ) {
+                    parsed
                 } else {
-                    path.file_stem()
+                    recovery_source_failure(
+                        &mut output,
+                        harness,
+                        "source_changed",
+                        FailureCode::SourceChanged,
+                        FailureOperation::ReadMetadata,
+                        "recovery metadata leaf could not be read stably",
+                    );
+                    continue;
+                };
+                if invalid_record_metadata(
+                    session_id,
+                    claude_meta.version.as_deref(),
+                    claude_meta.cwd.as_deref(),
+                    path,
+                )
+                .is_some()
+                {
+                    recovery_source_failure(
+                        &mut output,
+                        harness,
+                        "source_unreadable",
+                        FailureCode::SourceUnreadable,
+                        FailureOperation::ReadMetadata,
+                        "recovery session metadata is out of contract",
+                    );
+                    continue;
                 }
-                .and_then(|value| value.to_str());
+                let compatibility = claude_compatibility(claude_meta.version.as_deref());
+                let cwd_prov = claude_meta
+                    .cwd
+                    .as_ref()
+                    .map(|_| MetadataProvenance::HarnessMetadata);
+                let created_prov = claude_meta
+                    .timestamp
+                    .as_ref()
+                    .map(|_| MetadataProvenance::HarnessMetadata);
+                SessionRecord {
+                    contract: SESSION_RECORD_CONTRACT,
+                    driver: "claude-code-jsonl-v1",
+                    harness,
+                    session_id: session_id.to_owned(),
+                    harness_version: claude_meta.version,
+                    working_directory: claude_meta.cwd.map(PathBuf::from),
+                    created_at: claude_meta.timestamp,
+                    updated_at: modified.clone(),
+                    provenance: SessionProvenance {
+                        working_directory: cwd_prov,
+                        created_at: created_prov,
+                        updated_at: modified
+                            .as_ref()
+                            .map(|_| MetadataProvenance::FilesystemMetadata),
+                    },
+                    source: SessionSource {
+                        kind: SourceKind::Jsonl,
+                        locator: path.to_path_buf(),
+                    },
+                    compatibility,
+                    observed_live: false,
+                    pid: None,
+                }
+            }
+            Harness::Grok => {
+                let session_id = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|value| value.to_str());
                 let Some(session_id) = session_id else {
                     recovery_source_failure(
                         &mut output,
@@ -231,16 +330,13 @@ fn recovery_files(
                     );
                     continue;
                 };
-                let cwd = if harness == Harness::Grok {
-                    path.parent()
-                        .and_then(Path::parent)
-                        .and_then(Path::file_name)
-                        .and_then(|value| value.to_str())
-                        .and_then(|encoded| percent_decode_str(encoded).decode_utf8().ok())
-                        .map(|value| PathBuf::from(value.as_ref()))
-                } else {
-                    None
-                };
+                let cwd = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .and_then(|value| value.to_str())
+                    .and_then(|encoded| percent_decode_str(encoded).decode_utf8().ok())
+                    .map(|value| PathBuf::from(value.as_ref()));
                 if invalid_record_metadata(
                     session_id,
                     None,
@@ -261,11 +357,7 @@ fn recovery_files(
                 }
                 SessionRecord {
                     contract: SESSION_RECORD_CONTRACT,
-                    driver: if harness == Harness::Grok {
-                        "grok-session-directory-v1"
-                    } else {
-                        "claude-code-jsonl-v1"
-                    },
+                    driver: "grok-session-directory-v1",
                     harness,
                     session_id: session_id.to_owned(),
                     harness_version: None,
@@ -280,11 +372,7 @@ fn recovery_files(
                             .map(|_| MetadataProvenance::FilesystemMetadata),
                     },
                     source: SessionSource {
-                        kind: if harness == Harness::Grok {
-                            SourceKind::Json
-                        } else {
-                            SourceKind::Jsonl
-                        },
+                        kind: SourceKind::Json,
                         locator: path.to_path_buf(),
                     },
                     compatibility: Compatibility::UnknownVersion,
@@ -469,47 +557,42 @@ fn recovery_opencode(
         }
         Ok(_) => {}
     }
-    let Ok(connection) = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    ) else {
-        recovery_source_failure(
-            &mut output,
-            harness,
-            "source_unreadable",
-            FailureCode::SourceUnreadable,
-            FailureOperation::ReadMetadata,
-            "OpenCode database could not be opened read-only",
-        );
-        return output;
+    let connection = match open_readonly_wal_sqlite(path) {
+        Ok(conn) => conn,
+        Err(DriverError::UnsafeSource { .. }) => {
+            recovery_source_failure(
+                &mut output,
+                harness,
+                "source_refused",
+                FailureCode::SourceRefused,
+                FailureOperation::ReadMetadata,
+                "OpenCode database or WAL sidecar is unsafe",
+            );
+            return output;
+        }
+        Err(DriverError::SourceChangedDuringRead { .. }) => {
+            recovery_source_failure(
+                &mut output,
+                harness,
+                "source_changed",
+                FailureCode::SourceChanged,
+                FailureOperation::ReadMetadata,
+                "OpenCode source changed during open",
+            );
+            return output;
+        }
+        Err(_) => {
+            recovery_source_failure(
+                &mut output,
+                harness,
+                "source_unreadable",
+                FailureCode::SourceUnreadable,
+                FailureOperation::ReadMetadata,
+                "OpenCode database could not be opened read-only",
+            );
+            return output;
+        }
     };
-    if ensure_regular_nofollow(path).is_err() {
-        recovery_source_failure(
-            &mut output,
-            harness,
-            "source_changed",
-            FailureCode::SourceChanged,
-            FailureOperation::ReadMetadata,
-            "OpenCode source changed during open",
-        );
-        return output;
-    }
-    if connection
-        .execute_batch("PRAGMA query_only = ON; BEGIN;")
-        .is_err()
-    {
-        recovery_source_failure(
-            &mut output,
-            harness,
-            "source_unreadable",
-            FailureCode::SourceUnreadable,
-            FailureOperation::ReadMetadata,
-            "OpenCode snapshot could not be started",
-        );
-        return output;
-    }
     let Ok(Some(table)) = opencode_session_table(&connection, path) else {
         recovery_source_failure(
             &mut output,
@@ -732,7 +815,7 @@ fn recovery_opencode(
     output
 }
 
-fn recovery_path_has_symlink(path: &Path) -> bool {
+pub(super) fn recovery_path_has_symlink(path: &Path) -> bool {
     let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component.as_os_str());
@@ -1048,20 +1131,78 @@ impl SessionDriver for ClaudeCodeDriver {
         recovery_files(context, Harness::ClaudeCode, sink)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn discover(&self, context: &DriverContext<'_>) -> Result<DriverOutput, DriverError> {
         let root = context.request.home.join(".claude/projects");
-        // The caller bound caps enumeration for census and exact lookups
-        // alike: exact targets retain by name after the walk, so a target
-        // beyond the bound is an honest miss with `truncated`, never a
-        // clean negative. Reads still touch only retained leaves.
+        let targeted = context.request.session_id.is_some();
+        let has_cwd_filter = !targeted && context.request.working_directory.is_some();
+        let normalized_cwd = if has_cwd_filter {
+            let Some(norm) = context
+                .request
+                .working_directory
+                .as_deref()
+                .and_then(normalize_lexical)
+            else {
+                // Ensure missing/unsafe root errors still fire before short-circuiting.
+                let _ = discover_files(
+                    &root,
+                    "**/*.jsonl",
+                    &["**/subagents/**"],
+                    1,
+                    WalkFilter::default(),
+                )?;
+                return Ok(DriverOutput::default());
+            };
+            Some(norm)
+        } else {
+            None
+        };
+        let cwd_slug = normalized_cwd
+            .as_deref()
+            .and_then(Path::to_str)
+            .map(claude_project_slug);
+        let dir_guard = |dir_name: &str| -> bool {
+            let Some(expected_slug) = cwd_slug.as_deref() else {
+                return true;
+            };
+            claude_dir_may_contain_cwd(dir_name, expected_slug)
+        };
+        let walk_filter = WalkFilter {
+            depth1_dir_allow: if cwd_slug.is_some() {
+                Some(&dir_guard)
+            } else {
+                None
+            },
+            modified_since: if targeted {
+                None
+            } else {
+                context.request.modified_since
+            },
+        };
+        let walk_limit = if has_cwd_filter {
+            MAX_FILTERED_HEADER_PROBES
+        } else {
+            context.request.max_sessions
+        };
         let discovered = discover_files(
             &root,
             "**/*.jsonl",
             &["**/subagents/**"],
-            context.request.max_sessions,
+            walk_limit,
+            walk_filter,
         )?;
         let mut files = discovered.files;
-        files.sort_by(|left, right| left.source_path.cmp(&right.source_path));
+        if has_cwd_filter {
+            files.sort_by(|left, right| {
+                right
+                    .metadata
+                    .modified
+                    .cmp(&left.metadata.modified)
+                    .then_with(|| left.source_path.cmp(&right.source_path))
+            });
+        } else {
+            files.sort_by(|left, right| left.source_path.cmp(&right.source_path));
+        }
         if let Some(expected) = &context.request.session_id {
             files.retain(|file| {
                 file.source_path
@@ -1072,59 +1213,129 @@ impl SessionDriver for ClaudeCodeDriver {
         }
         let mut output = DriverOutput::default();
         output.warnings.extend(discovered.walk_warnings);
-        // The walk yields at most the caller bound in encountered order
-        // (drivers sort the bounded subset for display); an incomplete
-        // walk means more candidates exist unexamined.
         output.truncated = !discovered.complete;
-        for file in files {
-            // Every taken leaf counts as examined work, including skipped
-            // and warned leaves. `files` was already truncated to the
-            // caller bound, so examination stops there by construction.
-            output.examined += 1;
+        let total_files = files.len();
+        for (idx, file) in files.into_iter().enumerate() {
+            let has_more_files = idx + 1 < total_files || !discovered.complete;
             let Some(session_id) = file
                 .source_path
                 .file_stem()
                 .and_then(|value| value.to_str())
                 .map(str::to_owned)
             else {
+                if has_cwd_filter && output.examined >= context.request.max_sessions {
+                    output.truncated = true;
+                    break;
+                }
+                output.examined += 1;
                 output.warnings.push(driver_warning(
                     WarningCode::SourceUnreadable,
                     "skipped Claude session with a non-UTF-8 identifier".to_owned(),
                 ));
+                if has_cwd_filter
+                    && output.examined >= context.request.max_sessions
+                    && has_more_files
+                {
+                    output.truncated = true;
+                    break;
+                }
                 continue;
             };
-            if let Some(reason) =
-                invalid_record_metadata(&session_id, None, None, &file.source_path)
-            {
+            let metadata = match read_claude_metadata(&file.source_path, file.metadata.size) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    if has_cwd_filter && output.examined >= context.request.max_sessions {
+                        output.truncated = true;
+                        break;
+                    }
+                    output.examined += 1;
+                    output
+                        .warnings
+                        .push(driver_warning(error.warning_code(), error.to_string()));
+                    if has_cwd_filter
+                        && output.examined >= context.request.max_sessions
+                        && has_more_files
+                    {
+                        output.truncated = true;
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if let Some(reason) = invalid_record_metadata(
+                &session_id,
+                metadata.version.as_deref(),
+                metadata.cwd.as_deref(),
+                &file.source_path,
+            ) {
+                if has_cwd_filter && output.examined >= context.request.max_sessions {
+                    output.truncated = true;
+                    break;
+                }
+                output.examined += 1;
                 output.warnings.push(driver_warning(
                     WarningCode::SourceUnreadable,
                     format!("skipped Claude session with out-of-contract metadata: {reason}"),
                 ));
+                if has_cwd_filter
+                    && output.examined >= context.request.max_sessions
+                    && has_more_files
+                {
+                    output.truncated = true;
+                    break;
+                }
                 continue;
             }
             let pid = observed_pid(Harness::ClaudeCode, &session_id, context.processes);
-            output.sessions.push(SessionRecord {
+            let compatibility = claude_compatibility(metadata.version.as_deref());
+            let working_directory_provenance = metadata
+                .cwd
+                .as_ref()
+                .map(|_| MetadataProvenance::HarnessMetadata);
+            let created_at_provenance = metadata
+                .timestamp
+                .as_ref()
+                .map(|_| MetadataProvenance::HarnessMetadata);
+            let updated_at_provenance = file
+                .metadata
+                .modified
+                .as_ref()
+                .map(|_| MetadataProvenance::FilesystemMetadata);
+            let record = SessionRecord {
                 contract: SESSION_RECORD_CONTRACT,
                 driver: "claude-code-jsonl-v1",
                 harness: Harness::ClaudeCode,
                 session_id,
-                harness_version: None,
-                working_directory: None,
-                created_at: None,
+                harness_version: metadata.version,
+                working_directory: metadata.cwd.map(PathBuf::from),
+                created_at: metadata.timestamp,
                 updated_at: file.metadata.modified,
                 provenance: SessionProvenance {
-                    working_directory: None,
-                    created_at: None,
-                    updated_at: Some(MetadataProvenance::FilesystemMetadata),
+                    working_directory: working_directory_provenance,
+                    created_at: created_at_provenance,
+                    updated_at: updated_at_provenance,
                 },
                 source: SessionSource {
                     kind: SourceKind::Jsonl,
                     locator: file.source_path,
                 },
-                compatibility: Compatibility::UnknownVersion,
+                compatibility,
                 observed_live: pid.is_some(),
                 pid,
-            });
+            };
+            if has_cwd_filter {
+                if !context.request.matches(&record) {
+                    continue;
+                }
+                if output.sessions.len() >= context.request.max_sessions
+                    || output.examined >= context.request.max_sessions
+                {
+                    output.truncated = true;
+                    break;
+                }
+            }
+            output.examined += 1;
+            output.sessions.push(record);
         }
         Ok(output)
     }
@@ -1160,13 +1371,48 @@ impl SessionDriver for CodexDriver {
         recovery_files(context, Harness::Codex, sink)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn discover(&self, context: &DriverContext<'_>) -> Result<DriverOutput, DriverError> {
         let root = context.request.home.join(".codex/sessions");
-        // Caller-bound enumeration (see Claude driver); beyond-bound exact
-        // targets miss with `truncated`. Reads still touch only retained leaves.
-        let discovered = discover_files(&root, "**/*.jsonl", &[], context.request.max_sessions)?;
+        let targeted = context.request.session_id.is_some();
+        let has_cwd_filter = !targeted && context.request.working_directory.is_some();
+        if has_cwd_filter
+            && context
+                .request
+                .working_directory
+                .as_deref()
+                .and_then(normalize_lexical)
+                .is_none()
+        {
+            let _ = discover_files(&root, "**/*.jsonl", &[], 1, WalkFilter::default())?;
+            return Ok(DriverOutput::default());
+        }
+        let walk_filter = WalkFilter {
+            depth1_dir_allow: None,
+            modified_since: if targeted {
+                None
+            } else {
+                context.request.modified_since
+            },
+        };
+        let walk_limit = if has_cwd_filter {
+            MAX_FILTERED_HEADER_PROBES
+        } else {
+            context.request.max_sessions
+        };
+        let discovered = discover_files(&root, "**/*.jsonl", &[], walk_limit, walk_filter)?;
         let mut files = discovered.files;
-        files.sort_by(|left, right| right.source_path.cmp(&left.source_path));
+        if has_cwd_filter {
+            files.sort_by(|left, right| {
+                right
+                    .metadata
+                    .modified
+                    .cmp(&left.metadata.modified)
+                    .then_with(|| right.source_path.cmp(&left.source_path))
+            });
+        } else {
+            files.sort_by(|left, right| right.source_path.cmp(&left.source_path));
+        }
         if let Some(expected) = &context.request.session_id {
             files.retain(|file| {
                 file.source_path
@@ -1177,15 +1423,10 @@ impl SessionDriver for CodexDriver {
         }
         let mut output = DriverOutput::default();
         output.warnings.extend(discovered.walk_warnings);
-        // The walk yields at most the caller bound in encountered order
-        // (drivers sort the bounded subset for display); an incomplete
-        // walk means more candidates exist unexamined.
         output.truncated = !discovered.complete;
-        for file in files {
-            // Every taken leaf counts as examined work, including skipped
-            // and warned leaves. `files` was already truncated to the
-            // caller bound, so examination stops there by construction.
-            output.examined += 1;
+        let total_files = files.len();
+        for (idx, file) in files.into_iter().enumerate() {
+            let has_more_files = idx + 1 < total_files || !discovered.complete;
             // One unreadable leaf warns and skips that leaf; siblings stay.
             match read_codex_metadata(&file.source_path, file.metadata.size) {
                 Ok(Some(metadata)) => {
@@ -1195,6 +1436,7 @@ impl SessionDriver for CodexDriver {
                         .as_ref()
                         .is_some_and(|expected| expected != &metadata.id)
                     {
+                        output.examined += 1;
                         continue;
                     }
                     if let Some(reason) = invalid_record_metadata(
@@ -1203,12 +1445,24 @@ impl SessionDriver for CodexDriver {
                         metadata.cwd.as_deref(),
                         &file.source_path,
                     ) {
+                        if has_cwd_filter && output.examined >= context.request.max_sessions {
+                            output.truncated = true;
+                            break;
+                        }
+                        output.examined += 1;
                         output.warnings.push(driver_warning(
                             WarningCode::SourceUnreadable,
                             format!(
                                 "skipped Codex session with out-of-contract metadata: {reason}"
                             ),
                         ));
+                        if has_cwd_filter
+                            && output.examined >= context.request.max_sessions
+                            && has_more_files
+                        {
+                            output.truncated = true;
+                            break;
+                        }
                         continue;
                     }
                     let pid = observed_pid(Harness::Codex, &metadata.id, context.processes);
@@ -1225,7 +1479,12 @@ impl SessionDriver for CodexDriver {
                         .timestamp
                         .as_ref()
                         .map(|_| MetadataProvenance::HarnessMetadata);
-                    output.sessions.push(SessionRecord {
+                    let updated_at_provenance = file
+                        .metadata
+                        .modified
+                        .as_ref()
+                        .map(|_| MetadataProvenance::FilesystemMetadata);
+                    let record = SessionRecord {
                         contract: SESSION_RECORD_CONTRACT,
                         driver: "codex-session-meta-v1",
                         harness: Harness::Codex,
@@ -1237,7 +1496,7 @@ impl SessionDriver for CodexDriver {
                         provenance: SessionProvenance {
                             working_directory: working_directory_provenance,
                             created_at: created_at_provenance,
-                            updated_at: Some(MetadataProvenance::FilesystemMetadata),
+                            updated_at: updated_at_provenance,
                         },
                         source: SessionSource {
                             kind: SourceKind::Jsonl,
@@ -1246,18 +1505,59 @@ impl SessionDriver for CodexDriver {
                         compatibility,
                         observed_live: pid.is_some(),
                         pid,
-                    });
+                    };
+                    if has_cwd_filter {
+                        if !context.request.matches(&record) {
+                            continue;
+                        }
+                        if output.sessions.len() >= context.request.max_sessions
+                            || output.examined >= context.request.max_sessions
+                        {
+                            output.truncated = true;
+                            break;
+                        }
+                    }
+                    output.examined += 1;
+                    output.sessions.push(record);
                 }
-                Ok(None) => output.warnings.push(driver_warning(
-                    WarningCode::SourceUnreadable,
-                    format!(
-                        "{} does not start with a recognized session_meta record",
-                        path_string(&file.source_path)
-                    ),
-                )),
-                Err(error) => output
-                    .warnings
-                    .push(driver_warning(error.warning_code(), error.to_string())),
+                Ok(None) => {
+                    if has_cwd_filter && output.examined >= context.request.max_sessions {
+                        output.truncated = true;
+                        break;
+                    }
+                    output.examined += 1;
+                    output.warnings.push(driver_warning(
+                        WarningCode::SourceUnreadable,
+                        format!(
+                            "{} does not start with a recognized session_meta record",
+                            path_string(&file.source_path)
+                        ),
+                    ));
+                    if has_cwd_filter
+                        && output.examined >= context.request.max_sessions
+                        && has_more_files
+                    {
+                        output.truncated = true;
+                        break;
+                    }
+                }
+                Err(error) => {
+                    if has_cwd_filter && output.examined >= context.request.max_sessions {
+                        output.truncated = true;
+                        break;
+                    }
+                    output.examined += 1;
+                    output
+                        .warnings
+                        .push(driver_warning(error.warning_code(), error.to_string()));
+                    if has_cwd_filter
+                        && output.examined >= context.request.max_sessions
+                        && has_more_files
+                    {
+                        output.truncated = true;
+                        break;
+                    }
+                }
             }
         }
         Ok(output)
@@ -1286,20 +1586,127 @@ impl SessionDriver for GrokDriver {
         }
     }
 
+    fn applies_to_recovery_root(&self, root: &Path) -> bool {
+        if recovery_path_has_symlink(root) {
+            return true;
+        }
+        let Ok(meta) = fs::symlink_metadata(root) else {
+            return true;
+        };
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        if meta.is_file() {
+            return false;
+        }
+        if meta.is_dir() {
+            if is_direct_grok_sqlite_dir(root) {
+                return false;
+            }
+            if root.join("agent-host").exists()
+                || fs::symlink_metadata(root.join("agent-host")).is_ok()
+            {
+                return root.join("sessions").exists()
+                    || fs::symlink_metadata(root.join("sessions")).is_ok();
+            }
+        }
+        true
+    }
+
     fn recovery_scan(
         &self,
         context: &RecoveryDriverContext<'_>,
         sink: &mut dyn FnMut(SessionRecord),
     ) -> RecoveryDriverOutput {
+        let root = context.root;
+        if !recovery_path_has_symlink(root) {
+            if let Ok(meta) = fs::symlink_metadata(root) {
+                if meta.is_file() && !meta.file_type().is_symlink() {
+                    // Caller pointed source_roots[Grok] directly at data.sqlite (Grok 2.x).
+                    return RecoveryDriverOutput {
+                        complete: true,
+                        ..RecoveryDriverOutput::default()
+                    };
+                }
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    // If root is a direct Grok 2.x SQLite directory (agent-host), skip legacy directory scan.
+                    if is_direct_grok_sqlite_dir(root) {
+                        return RecoveryDriverOutput {
+                            complete: true,
+                            ..RecoveryDriverOutput::default()
+                        };
+                    }
+                    // If root is ~/.grok, scan ~/.grok/sessions if present.
+                    if root.join("agent-host").exists()
+                        || fs::symlink_metadata(root.join("agent-host")).is_ok()
+                    {
+                        let legacy = root.join("sessions");
+                        if !legacy.exists() && fs::symlink_metadata(&legacy).is_err() {
+                            return RecoveryDriverOutput {
+                                complete: true,
+                                ..RecoveryDriverOutput::default()
+                            };
+                        }
+                        let nested = RecoveryDriverContext {
+                            root: &legacy,
+                            budget: context.budget,
+                            deadline: context.deadline,
+                            cancellation: context.cancellation,
+                        };
+                        return recovery_files(&nested, Harness::Grok, sink);
+                    }
+                }
+            }
+        }
         recovery_files(context, Harness::Grok, sink)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn discover(&self, context: &DriverContext<'_>) -> Result<DriverOutput, DriverError> {
         let root = context.request.home.join(".grok/sessions");
-        // Caller-bound enumeration (see Claude driver); beyond-bound exact
-        // targets miss with `truncated`. Reads still touch only retained leaves.
-        let discovered =
-            discover_files(&root, "**/summary.json", &[], context.request.max_sessions)?;
+        if !root.exists() && context.request.home.join(".grok/agent-host").exists() {
+            return Ok(DriverOutput::default());
+        }
+        let targeted = context.request.session_id.is_some();
+        let expected_cwd = if targeted {
+            None
+        } else {
+            context.request.working_directory.as_deref()
+        };
+        if let Some(cwd) = expected_cwd {
+            if normalize_lexical(cwd).is_none() {
+                let _ = discover_files(&root, "**/summary.json", &[], 1, WalkFilter::default())?;
+                return Ok(DriverOutput::default());
+            }
+        }
+        let dir_guard = |dir_name: &str| -> bool {
+            let Some(expected) = expected_cwd else {
+                return true;
+            };
+            let Ok(decoded) = percent_decode_str(dir_name).decode_utf8() else {
+                return false;
+            };
+            cwd_contains(expected, Path::new(decoded.as_ref()))
+        };
+        let walk_filter = WalkFilter {
+            depth1_dir_allow: if expected_cwd.is_some() {
+                Some(&dir_guard)
+            } else {
+                None
+            },
+            modified_since: if targeted {
+                None
+            } else {
+                context.request.modified_since
+            },
+        };
+        let discovered = discover_files(
+            &root,
+            "**/summary.json",
+            &[],
+            context.request.max_sessions,
+            walk_filter,
+        )?;
         let mut files = discovered.files;
         files.sort_by(|left, right| left.source_path.cmp(&right.source_path));
         if let Some(expected) = &context.request.session_id {
@@ -1415,6 +1822,7 @@ impl SessionDriver for OpenCodeDriver {
         recovery_opencode(context, sink)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn discover(&self, context: &DriverContext<'_>) -> Result<DriverOutput, DriverError> {
         let database = context
             .request
@@ -1428,19 +1836,7 @@ impl SessionDriver for OpenCodeDriver {
                 path: database.clone(),
             });
         }
-        ensure_regular_nofollow(&database)?;
-        let connection = open_readonly_sqlite(&database)?;
-        reverify_regular_after_open(&database)?;
-        // One read-only transaction holds a stable snapshot for every
-        // statement below, so concurrent writer activity cannot produce a
-        // partially read session list. A busy or locked database fails fast
-        // here with zero partial rows rather than hanging or half-reading.
-        connection
-            .execute_batch("PRAGMA query_only = ON; BEGIN;")
-            .map_err(|source| DriverError::Sqlite {
-                path: database.clone(),
-                source,
-            })?;
+        let connection = open_readonly_wal_sqlite(&database)?;
         let Some(table) = opencode_session_table(&connection, &database)? else {
             return Ok(DriverOutput {
                 warnings: vec![driver_warning(
@@ -1450,15 +1846,37 @@ impl SessionDriver for OpenCodeDriver {
                 ..DriverOutput::default()
             });
         };
-        let predicate = if context.request.session_id.is_some() {
-            "WHERE id = ?1"
+        let targeted = context.request.session_id.is_some();
+        let has_cwd_filter = !targeted && context.request.working_directory.is_some();
+        if has_cwd_filter
+            && context
+                .request
+                .working_directory
+                .as_deref()
+                .and_then(normalize_lexical)
+                .is_none()
+        {
+            connection
+                .execute_batch("COMMIT;")
+                .map_err(|source| DriverError::Sqlite {
+                    path: database.clone(),
+                    source,
+                })?;
+            return Ok(DriverOutput::default());
+        }
+        let since_ms = if targeted {
+            None
         } else {
-            ""
+            context
+                .request
+                .modified_since
+                .and_then(|dt| i64::try_from(dt.unix_timestamp_nanos() / 1_000_000).ok())
+                .filter(|ms| *ms > 0)
         };
-        let limit_parameter = if context.request.session_id.is_some() {
-            "?2"
-        } else {
-            "?1"
+        let (predicate, limit_parameter) = match (&context.request.session_id, since_ms) {
+            (Some(_), _) => ("WHERE id = ?1", "?2"),
+            (None, Some(_)) => ("WHERE time_updated >= ?1", "?2"),
+            (None, None) => ("", "?1"),
         };
         let sql = format!(
             "SELECT substr(id, 1, 257), substr(directory, 1, 4097), \
@@ -1472,7 +1890,11 @@ impl SessionDriver for OpenCodeDriver {
                 path: database.clone(),
                 source,
             })?;
-        let row_limit = context.request.max_sessions.saturating_add(1);
+        let row_limit = if has_cwd_filter {
+            MAX_SQLITE_FILTER_SCAN_ROWS.saturating_add(1)
+        } else {
+            context.request.max_sessions.saturating_add(1)
+        };
         let map_row = |row: &rusqlite::Row<'_>| {
             Ok(OpenCodeMetadata {
                 id: row.get(0)?,
@@ -1484,6 +1906,8 @@ impl SessionDriver for OpenCodeDriver {
         };
         let rows = if let Some(session_id) = &context.request.session_id {
             statement.query_map(params![session_id, row_limit], map_row)
+        } else if let Some(ms) = since_ms {
+            statement.query_map(params![ms, row_limit], map_row)
         } else {
             statement.query_map(params![row_limit], map_row)
         }
@@ -1493,27 +1917,55 @@ impl SessionDriver for OpenCodeDriver {
         })?;
 
         let mut output = DriverOutput::default();
-        let mut rows_seen = 0usize;
         for (index, row) in rows.enumerate() {
-            // At most `max_sessions` rows are decoded: reaching a further
-            // row proves truncation and stops the scan there.
-            if index >= context.request.max_sessions {
+            if has_cwd_filter && index >= MAX_SQLITE_FILTER_SCAN_ROWS {
                 output.truncated = true;
                 break;
             }
-            rows_seen = index + 1;
+            if !has_cwd_filter && index >= context.request.max_sessions {
+                output.truncated = true;
+                break;
+            }
             match row {
                 Ok(metadata) => {
                     match opencode_session_record(metadata, &database, context.processes) {
-                        Ok(record) => output.sessions.push(record),
-                        Err(warning) => output.warnings.push(warning),
+                        Ok(record) => {
+                            if has_cwd_filter {
+                                if !context.request.matches(&record) {
+                                    continue;
+                                }
+                                if output.sessions.len() >= context.request.max_sessions
+                                    || output.examined >= context.request.max_sessions
+                                {
+                                    output.truncated = true;
+                                    break;
+                                }
+                            }
+                            output.examined += 1;
+                            output.sessions.push(record);
+                        }
+                        Err(warning) => {
+                            if has_cwd_filter && output.examined >= context.request.max_sessions {
+                                output.truncated = true;
+                                break;
+                            }
+                            output.examined += 1;
+                            output.warnings.push(warning);
+                        }
                     }
                 }
                 // Row-decode failures name the position, never row content.
-                Err(error) => output.warnings.push(driver_warning(
-                    WarningCode::SourceUnreadable,
-                    error.to_string(),
-                )),
+                Err(error) => {
+                    if has_cwd_filter && output.examined >= context.request.max_sessions {
+                        output.truncated = true;
+                        break;
+                    }
+                    output.examined += 1;
+                    output.warnings.push(driver_warning(
+                        WarningCode::SourceUnreadable,
+                        error.to_string(),
+                    ));
+                }
             }
         }
         // A failed COMMIT on a read-only snapshot means the snapshot itself
@@ -1525,7 +1977,6 @@ impl SessionDriver for OpenCodeDriver {
                 path: database.clone(),
                 source,
             })?;
-        output.examined = rows_seen;
         Ok(output)
     }
 
@@ -1601,17 +2052,7 @@ fn search_opencode_sessions(
     else {
         return Ok(output);
     };
-    ensure_regular_nofollow(&database)?;
-    let connection = open_readonly_sqlite(&database)?;
-    reverify_regular_after_open(&database)?;
-    // Same snapshot discipline as discovery: one read-only transaction for
-    // every scan statement, failing fast on a locked database.
-    connection
-        .execute_batch("PRAGMA query_only = ON; BEGIN;")
-        .map_err(|source| DriverError::Sqlite {
-            path: database.clone(),
-            source,
-        })?;
+    let connection = open_readonly_wal_sqlite(&database)?;
     let sources = [
         ("session_message", "data"),
         ("instruction_entry", "value"),
@@ -1808,7 +2249,7 @@ fn matching_labels(bytes: &[u8], markers: &[IdentityMarker]) -> Vec<String> {
         .collect()
 }
 
-fn mark_matches(bytes: &[u8], markers: &[IdentityMarker], matched: &mut [bool]) {
+pub(super) fn mark_matches(bytes: &[u8], markers: &[IdentityMarker], matched: &mut [bool]) {
     for (index, marker) in markers.iter().enumerate() {
         if !matched[index] && contains_bytes(bytes, marker.exact.as_bytes()) {
             matched[index] = true;
@@ -1833,11 +2274,18 @@ struct DiscoveredFiles {
     complete: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct WalkFilter<'a> {
+    depth1_dir_allow: Option<&'a dyn Fn(&str) -> bool>,
+    modified_since: Option<OffsetDateTime>,
+}
+
 fn discover_files(
     root: &Path,
     include: &str,
     exclude: &[&str],
     limit: usize,
+    filter: WalkFilter<'_>,
 ) -> Result<DiscoveredFiles, DriverError> {
     // An absent root is a missing source, never a clean empty. The registry
     // maps this driver-fatal error to a `source_missing` warning.
@@ -1867,7 +2315,13 @@ fn discover_files(
     // `bounded_walk` already looks one candidate past the bound internally,
     // so exact-boundary trees stay complete and over-bound walks report
     // incomplete with at most `limit` files returned.
-    let walk = bounded_walk(&canonical_root, &[include], &exclude_compiled, limit);
+    let walk = bounded_walk(
+        &canonical_root,
+        &[include],
+        &exclude_compiled,
+        limit,
+        filter,
+    );
     // Traversal warnings (unreadable entries, escaping symlinks) mean the
     // walk did not cover everything: surface them so the source output
     // cannot be mistaken for a complete enumeration.
@@ -1943,6 +2397,7 @@ fn bounded_walk(
     include: &[glob::Pattern],
     exclude: &[glob::Pattern],
     limit: usize,
+    filter: WalkFilter<'_>,
 ) -> BoundedWalk {
     let mut files = Vec::new();
     let mut warnings: Vec<WalkWarning> = Vec::new();
@@ -1956,11 +2411,17 @@ fn bounded_walk(
     // One past the bound proves truncation without changing the returned
     // selection. `saturating_add` keeps `usize::MAX` honest (walk all).
     let stop_at = limit.saturating_add(1);
+    let has_pushdown = filter.depth1_dir_allow.is_some() || filter.modified_since.is_some();
     // Visit budget: every yielded entry debits, not only accepted matches.
-    // 16x the file ceiling plus 64 entries of directory slack bounds total
-    // `stat`/`readdir` work while allowing legitimate trees; exceeding it
-    // stops with an honest incomplete instead of draining a hostile prefix.
-    let visit_budget = stop_at.saturating_mul(16).saturating_add(64);
+    // Unfiltered walks keep 16x the file ceiling plus 64 entries of slack;
+    // selective pushdown walks allow up to MAX_FILTERED_STAT_ENTRIES stats
+    // before stopping with an honest incomplete.
+    let default_visit_budget = stop_at.saturating_mul(16).saturating_add(64);
+    let visit_budget = if has_pushdown {
+        default_visit_budget.max(MAX_FILTERED_STAT_ENTRIES)
+    } else {
+        default_visit_budget
+    };
     let mut visited: usize = 0;
     // No `sort_by`: sorting would drain each directory (collect + sort the
     // whole `read_dir` before the first yield), defeating the visit budget
@@ -1968,14 +2429,23 @@ fn bounded_walk(
     let walker = walkdir::WalkDir::new(canonical_root)
         .follow_links(true)
         .max_depth(8);
+    let depth1_allow = filter.depth1_dir_allow;
     let iter = walker.into_iter().filter_entry(|entry| {
         if entry.depth() == 0 {
             return true;
         }
-        entry
-            .file_name()
-            .to_str()
-            .is_none_or(|name| !name.starts_with('.'))
+        let Some(name) = entry.file_name().to_str() else {
+            return true;
+        };
+        if name.starts_with('.') {
+            return false;
+        }
+        if entry.depth() == 1 && entry.file_type().is_dir() {
+            if let Some(allow) = depth1_allow {
+                return allow(name);
+            }
+        }
+        true
     });
     for entry in iter {
         // Every yielded entry debits the visit budget — directories,
@@ -2013,6 +2483,7 @@ fn bounded_walk(
             canonical_root,
             include,
             exclude,
+            filter.modified_since,
             &mut warnings,
             stop_at,
         ) {
@@ -2061,6 +2532,7 @@ fn collect_match(
     canonical_root: &Path,
     include: &[glob::Pattern],
     exclude: &[glob::Pattern],
+    modified_since: Option<OffsetDateTime>,
     warnings: &mut Vec<WalkWarning>,
     warning_cap: usize,
 ) -> Option<FindResult> {
@@ -2115,13 +2587,19 @@ fn collect_match(
             return None;
         }
     };
+    let modified = metadata.modified().ok().and_then(system_time_to_rfc3339);
+    if let (Some(since), Some(mod_str)) = (modified_since, modified.as_deref()) {
+        if parse_timestamp(mod_str).is_some_and(|ts| ts < since) {
+            return None;
+        }
+    }
     Some(FindResult {
         source_path: abs_path,
         relative_path: rel_path,
         loader_type: "local".to_owned(),
         metadata: PathMetadata {
             size: metadata.len(),
-            modified: metadata.modified().ok().and_then(system_time_to_rfc3339),
+            modified,
             checksum: None,
             checksum_algorithm: None,
             checksum_error: None,
@@ -2254,7 +2732,158 @@ fn read_codex_metadata(
     Ok(Some(envelope.payload))
 }
 
-fn ensure_regular_nofollow(path: &Path) -> Result<(), DriverError> {
+#[derive(Default)]
+struct ClaudeMetadata {
+    cwd: Option<String>,
+    version: Option<String>,
+    timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeLineEnvelope {
+    cwd: Option<String>,
+    version: Option<String>,
+    timestamp: Option<String>,
+}
+
+fn claude_compatibility(version: Option<&str>) -> Compatibility {
+    match version {
+        Some(v) if v.starts_with("2.1.") => Compatibility::Compatible,
+        Some(_) => Compatibility::UntestedVersion,
+        None => Compatibility::UnknownVersion,
+    }
+}
+
+/// Forward-encode a normalized working directory or directory name into Claude
+/// Code's lossy project-directory slug (percent-decoded, then non-ASCII-alphanumeric
+/// characters mapped to `'-'`).
+fn claude_project_slug(value: &str) -> String {
+    let decoded = percent_decode_str(value).decode_utf8_lossy();
+    decoded
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect()
+}
+
+fn claude_dir_may_contain_cwd(dir_name: &str, expected_slug: &str) -> bool {
+    let dir_slug = claude_project_slug(dir_name);
+    let trimmed = expected_slug.trim_end_matches('-');
+    if trimmed.is_empty() {
+        return true;
+    }
+    dir_slug == trimmed
+        || dir_slug
+            .strip_prefix(trimmed)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn parse_claude_header_bytes(
+    bytes: &[u8],
+    path: &Path,
+    strict_timestamp: bool,
+) -> Result<ClaudeMetadata, DriverError> {
+    let mut meta = ClaudeMetadata::default();
+    for raw_line in bytes.split(|b| *b == b'\n').take(MAX_CLAUDE_HEADER_LINES) {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(envelope) = serde_json::from_slice::<ClaudeLineEnvelope>(line) else {
+            continue;
+        };
+        if meta.cwd.is_none() {
+            if let Some(cwd) = envelope.cwd.filter(|s| !s.is_empty()) {
+                meta.cwd = Some(cwd);
+            }
+        }
+        if meta.version.is_none() {
+            if let Some(ver) = envelope.version.filter(|s| !s.is_empty()) {
+                meta.version = Some(ver);
+            }
+        }
+        if meta.timestamp.is_none() {
+            if let Some(ts) = envelope.timestamp.filter(|s| !s.is_empty()) {
+                if OffsetDateTime::parse(&ts, &Rfc3339).is_ok() {
+                    meta.timestamp = Some(ts);
+                } else if strict_timestamp {
+                    return Err(DriverError::Timestamp {
+                        path: path.to_path_buf(),
+                    });
+                }
+            }
+        }
+        if meta.cwd.is_some() && meta.version.is_some() && meta.timestamp.is_some() {
+            break;
+        }
+    }
+    Ok(meta)
+}
+
+fn read_claude_metadata(path: &Path, expected_size: u64) -> Result<ClaudeMetadata, DriverError> {
+    ensure_regular_nofollow(path)?;
+    if expected_size == 0 {
+        return Ok(ClaudeMetadata::default());
+    }
+    let (bytes, _) =
+        stable_read_bytes(path, Some(expected_size), MAX_CLAUDE_METADATA_BYTES as u64)?;
+    parse_claude_header_bytes(&bytes, path, true)
+}
+
+fn recovery_claude_header(
+    path: &Path,
+    expected_size: u64,
+    limit: usize,
+    charged_bytes: &mut usize,
+) -> Result<ClaudeMetadata, DriverError> {
+    let file = open_leaf(path)?;
+    let before = file.metadata().map_err(|source| DriverError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !before.is_file() || before.len() != expected_size {
+        return Err(DriverError::SourceChangedDuringRead {
+            path: path.to_path_buf(),
+        });
+    }
+    let before_modified = before.modified().ok();
+    let mut bytes = Vec::new();
+    let mut lines_seen = 0usize;
+    let mut reader = &file;
+    for _ in 0..limit {
+        let mut byte = [0u8; 1];
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                bytes.push(byte[0]);
+                *charged_bytes += 1;
+                if byte[0] == b'\n' {
+                    lines_seen += 1;
+                    if lines_seen >= MAX_CLAUDE_HEADER_LINES {
+                        break;
+                    }
+                }
+            }
+            Err(source) => {
+                return Err(DriverError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            }
+        }
+    }
+    let after = file.metadata().map_err(|source| DriverError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if after.len() != before.len() || after.modified().ok() != before_modified {
+        return Err(DriverError::SourceChangedDuringRead {
+            path: path.to_path_buf(),
+        });
+    }
+    parse_claude_header_bytes(&bytes, path, false)
+}
+
+pub(super) fn ensure_regular_nofollow(path: &Path) -> Result<(), DriverError> {
     let metadata = fs::symlink_metadata(path).map_err(|source| DriverError::Io {
         path: path.to_path_buf(),
         source,
@@ -2318,7 +2947,7 @@ fn is_nofollow_refusal(_source: &std::io::Error) -> bool {
     false
 }
 
-fn invalid_record_metadata(
+pub(super) fn invalid_record_metadata(
     session_id: &str,
     harness_version: Option<&str>,
     working_directory: Option<&str>,
@@ -2361,7 +2990,11 @@ fn contains_control_characters(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 
-fn table_exists(connection: &Connection, table: &str, path: &Path) -> Result<bool, DriverError> {
+pub(super) fn table_exists(
+    connection: &Connection,
+    table: &str,
+    path: &Path,
+) -> Result<bool, DriverError> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
@@ -2382,7 +3015,7 @@ fn table_exists(connection: &Connection, table: &str, path: &Path) -> Result<boo
 /// to a double-swap inside the open call itself. Residual, documented: a
 /// regular file planted between the pre-check and this open is read as the
 /// target. Class 5 is closed for file leaves and defense-in-depth here.
-fn reverify_regular_after_open(path: &Path) -> Result<(), DriverError> {
+pub(super) fn reverify_regular_after_open(path: &Path) -> Result<(), DriverError> {
     let metadata = fs::symlink_metadata(path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             DriverError::SourceChangedDuringRead {
@@ -2403,15 +3036,152 @@ fn reverify_regular_after_open(path: &Path) -> Result<(), DriverError> {
     Ok(())
 }
 
-fn open_readonly_sqlite(path: &Path) -> Result<Connection, DriverError> {
-    Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|source| DriverError::Sqlite {
+fn format_sqlite_immutable_uri_str(raw: &str, is_windows: bool) -> String {
+    let (prefix, cleaned) = if is_windows {
+        if raw
+            .get(..8)
+            .is_some_and(|head| head.eq_ignore_ascii_case(r"\\?\UNC\"))
+        {
+            ("file:////", &raw[8..])
+        } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            ("file:///", stripped)
+        } else if raw.starts_with(r"\\") || raw.starts_with("//") {
+            ("file:////", raw.trim_start_matches(['\\', '/']))
+        } else {
+            ("file:///", raw.trim_start_matches(['\\', '/']))
+        }
+    } else {
+        ("file:///", raw.trim_start_matches('/'))
+    };
+    let mut uri = String::from(prefix);
+    for byte in cleaned.bytes() {
+        if is_windows && byte == b'\\' {
+            uri.push('/');
+        } else if is_windows && byte == b':' {
+            uri.push(':');
+        } else if matches!(
+            byte,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/'
+        ) {
+            uri.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
+fn sqlite_immutable_file_uri(path: &Path) -> Result<String, DriverError> {
+    let Some(raw) = path.to_str() else {
+        return Err(DriverError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "SQLite path is not valid UTF-8",
+            ),
+        });
+    };
+    Ok(format_sqlite_immutable_uri_str(raw, cfg!(windows)))
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+/// Open a `SQLite` database strictly read-only without creating `-wal` / `-shm`
+/// sidecar litter on cleanly closed WAL-mode databases, while still reading
+/// uncheckpointed frames when a live `-wal` sidecar is present on disk.
+///
+/// Always validates `ensure_regular_nofollow`, rejects symlinked `-wal`/`-shm`
+/// sidecars, re-verifies the path after open, and begins a `PRAGMA query_only`
+/// snapshot transaction.
+pub(super) fn open_readonly_wal_sqlite(path: &Path) -> Result<Connection, DriverError> {
+    ensure_regular_nofollow(path)?;
+    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return Err(DriverError::UnsafeSource {
+            path: path.to_path_buf(),
+        });
+    };
+    let parent_base = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    // Canonicalize only the parent directory so macOS system symlinks (/var ->
+    // /private/var, /tmp -> /private/tmp) do not trip SQLITE_CANTOPEN_SYMLINK,
+    // while keeping `file_name` unresolved so SQLITE_OPEN_NOFOLLOW still
+    // atomically refuses a symlink planted at the database leaf.
+    let canonical_parent = fs::canonicalize(parent_base).map_err(|source| DriverError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    let open_path = canonical_parent.join(file_name);
+    ensure_regular_nofollow(&open_path)?;
+    let wal_path = sidecar_path(&open_path, "-wal");
+    let shm_path = sidecar_path(&open_path, "-shm");
+    for sidecar in [&shm_path, &wal_path] {
+        if let Ok(meta) = fs::symlink_metadata(sidecar) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(DriverError::UnsafeSource {
+                    path: sidecar.clone(),
+                });
+            }
+        }
+    }
+    let wal_present = match fs::symlink_metadata(&wal_path) {
+        Ok(meta) => meta.is_file() && !meta.file_type().is_symlink(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(DriverError::Io {
+                path: wal_path,
+                source,
+            })
+        }
+    };
+    let connection = if wal_present {
+        Connection::open_with_flags(
+            &open_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+    } else {
+        let uri = sqlite_immutable_file_uri(&open_path)?;
+        Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+    }
+    .map_err(|source| {
+        if matches!(
+            &source,
+            rusqlite::Error::SqliteFailure(err, _) if err.extended_code == 1550
+        ) {
+            DriverError::UnsafeSource {
+                path: path.to_path_buf(),
+            }
+        } else {
+            DriverError::Sqlite {
+                path: path.to_path_buf(),
+                source,
+            }
+        }
+    })?;
+    reverify_regular_after_open(&open_path)?;
+    connection
+        .execute_batch("PRAGMA query_only = ON; BEGIN;")
+        .map_err(|source| DriverError::Sqlite {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    Ok(connection)
 }
 
 fn opencode_session_table(
@@ -2510,7 +3280,7 @@ const MAX_EPOCH_MILLIS: i64 = 253_402_300_799_999;
 /// real session time. Zero, negatives, and values beyond the representable
 /// range all exclude the record with an explicit warning instead of
 /// collapsing into a silent null timestamp.
-fn epoch_millis(value: i64) -> Result<String, DriverError> {
+pub(super) fn epoch_millis(value: i64) -> Result<String, DriverError> {
     if !(1..=MAX_EPOCH_MILLIS).contains(&value) {
         return Err(DriverError::InvalidEpoch { value });
     }
@@ -2591,6 +3361,33 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_immutable_uri_normalizes_windows_verbatim_drive_and_unc_paths() {
+        assert_eq!(
+            format_sqlite_immutable_uri_str(
+                r"\\?\C:\Users\RUNNER~1\AppData\Local\Temp\.tmp123\clean_wal.sqlite",
+                true
+            ),
+            "file:///C:/Users/RUNNER~1/AppData/Local/Temp/.tmp123/clean_wal.sqlite?immutable=1"
+        );
+        assert_eq!(
+            format_sqlite_immutable_uri_str(r"C:\work\café # % & space\store.sqlite", true),
+            "file:///C:/work/caf%C3%A9%20%23%20%25%20%26%20space/store.sqlite?immutable=1"
+        );
+        assert_eq!(
+            format_sqlite_immutable_uri_str(r"\\?\UNC\fileserver\share\dir\data.sqlite", true),
+            "file:////fileserver/share/dir/data.sqlite?immutable=1"
+        );
+        assert_eq!(
+            format_sqlite_immutable_uri_str(r"\\fileserver\share\dir\data.sqlite", true),
+            "file:////fileserver/share/dir/data.sqlite?immutable=1"
+        );
+        assert_eq!(
+            format_sqlite_immutable_uri_str("/tmp/café ?# % space/store.sqlite", false),
+            "file:///tmp/caf%C3%A9%20%3F%23%20%25%20space/store.sqlite?immutable=1"
+        );
+    }
+
+    #[test]
     fn stable_read_rejects_walk_to_read_size_drift() {
         let home = FixtureHome::new().unwrap();
         let path = home.write("leaf.jsonl", b"{\"a\":1}\n").unwrap();
@@ -2654,7 +3451,13 @@ mod tests {
         // walk streams in filesystem order (deliberately unsorted, so one
         // wide directory cannot force a drain-and-sort before the budget
         // debits); drivers sort the bounded subset afterward for display.
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 3);
+        let walk = bounded_walk(
+            &canonical,
+            std::slice::from_ref(&include),
+            &[],
+            3,
+            WalkFilter::default(),
+        );
         assert_eq!(walk.files.len(), 3);
         assert!(!walk.complete);
         assert!(walk.warnings.is_empty());
@@ -2670,11 +3473,17 @@ mod tests {
         // Exact boundary (10 matches, bound 10) stays complete: the
         // one-candidate look-ahead inside `bounded_walk` proves nothing
         // lies beyond, so no false truncation is reported.
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 10);
+        let walk = bounded_walk(
+            &canonical,
+            std::slice::from_ref(&include),
+            &[],
+            10,
+            WalkFilter::default(),
+        );
         assert_eq!(walk.files.len(), 10);
         assert!(walk.complete, "exact-boundary must stay complete");
         // Bound above the tree: everything, complete.
-        let walk = bounded_walk(&canonical, &[include], &[], 20);
+        let walk = bounded_walk(&canonical, &[include], &[], 20, WalkFilter::default());
         assert_eq!(walk.files.len(), 10);
         assert!(walk.complete);
     }
@@ -2693,7 +3502,13 @@ mod tests {
         let root = home.path().join("sessions");
         let canonical = std::fs::canonicalize(&root).unwrap();
         let include = glob::Pattern::new("*.jsonl").unwrap();
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 3);
+        let walk = bounded_walk(
+            &canonical,
+            std::slice::from_ref(&include),
+            &[],
+            3,
+            WalkFilter::default(),
+        );
         assert_eq!(walk.files.len(), 3);
         assert!(
             !walk.complete,
@@ -2730,7 +3545,13 @@ mod tests {
         // Limit 3 allows a 128-entry visit budget: 155 entries plus
         // directories exceed it, so the walk must stop incomplete with at
         // most the caller bound returned.
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 3);
+        let walk = bounded_walk(
+            &canonical,
+            std::slice::from_ref(&include),
+            &[],
+            3,
+            WalkFilter::default(),
+        );
         assert!(
             !walk.complete,
             "hostile prefix must report incomplete, not drain unbounded"
@@ -2742,7 +3563,7 @@ mod tests {
         );
         // A generous bound covers the same tree cleanly: the budget scales
         // with the caller limit instead of blocking legitimate trees.
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 200);
+        let walk = bounded_walk(&canonical, &[include], &[], 200, WalkFilter::default());
         assert_eq!(walk.files.len(), 5);
         assert!(walk.complete);
     }
@@ -2763,7 +3584,13 @@ mod tests {
         }
         let canonical = std::fs::canonicalize(&root).unwrap();
         let include = glob::Pattern::new("**/*.jsonl").unwrap();
-        let walk = bounded_walk(&canonical, std::slice::from_ref(&include), &[], 3);
+        let walk = bounded_walk(
+            &canonical,
+            std::slice::from_ref(&include),
+            &[],
+            3,
+            WalkFilter::default(),
+        );
         assert_eq!(
             walk.files.len(),
             0,
@@ -2805,8 +3632,9 @@ mod tests {
             .discover(&DiscoveryRequest::new(home.path().to_path_buf()))
             .unwrap();
         assert!(report.sessions.is_empty());
-        assert_eq!(report.drivers.len(), 4);
+        assert_eq!(report.drivers.len(), 5);
         for id in [
+            "grok-sqlite-v1",
             "claude-code-jsonl-v1",
             "codex-session-meta-v1",
             "grok-session-directory-v1",

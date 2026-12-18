@@ -317,8 +317,18 @@ fn report_symbol(value: &str) -> Option<&'static str> {
 }
 
 impl RecoveryCensusReport {
-    /// Decode a report and run the same semantic checks used by the producer.
-    /// Driver IDs resolve against the supplied registry without leaking strings.
+    /// Decode a report and run stateless semantic validation against the request
+    /// and registered driver descriptors.
+    ///
+    /// Unlike live production in [`DriverRegistry::recovery_census`] (which
+    /// queries `SessionDriver::applies_to_recovery_root` against the live
+    /// filesystem), `from_json` and [`Self::validate`] reconstruct per-driver
+    /// budget plans directly from the report's declared `coverage` without
+    /// touching `source_roots` on disk. That keeps stored reports decodable
+    /// after source directories are moved or deleted, while enforcing exact
+    /// budget-share arithmetic across the declared drivers. Consumers requiring
+    /// proof that a specific multi-driver set ran on a coexisting store root
+    /// must also compare `report.coverage` against their expected driver IDs.
     ///
     /// # Errors
     /// Returns a typed failure for malformed or inconsistent reports.
@@ -433,7 +443,7 @@ impl RecoveryCensusReport {
         registry: &DriverRegistry,
     ) -> Result<(), RecoveryFailure> {
         request.validate()?;
-        let plans = make_plans(registry, request)?;
+        let plans = make_plans(registry, request, Some(&self.coverage))?;
         validate_report(self, request, &plans)
     }
 }
@@ -682,9 +692,11 @@ fn rank_order(left: &RankedSession, right: &RankedSession) -> std::cmp::Ordering
         })
 }
 
+#[allow(clippy::too_many_lines)]
 fn make_plans<'a>(
     registry: &'a DriverRegistry,
     request: &RecoveryCensusRequest,
+    declared_coverage: Option<&[DriverCoverage]>,
 ) -> Result<Vec<DriverPlan<'a>>, RecoveryFailure> {
     let harnesses = request.harnesses.iter().copied().collect::<BTreeSet<_>>();
     let mut plans = Vec::new();
@@ -730,7 +742,7 @@ fn make_plans<'a>(
             });
             continue;
         }
-        for (driver_index, (driver, descriptor)) in drivers.iter().enumerate() {
+        for (_, descriptor) in &drivers {
             if descriptor.id.is_empty()
                 || descriptor.id.len() > 128
                 || !descriptor.id.bytes().enumerate().all(|(i, b)| {
@@ -748,22 +760,60 @@ fn make_plans<'a>(
                     "driver identity is unsupported for recovery census",
                 ));
             }
+        }
+        let selected_drivers = if let Some(coverage) = declared_coverage {
+            let declared_ids: BTreeSet<&str> = coverage
+                .iter()
+                .filter(|item| item.harness == *harness)
+                .filter_map(|item| item.driver.as_deref())
+                .collect();
+            let subset: Vec<_> = drivers
+                .iter()
+                .filter(|&(_, desc)| declared_ids.contains(desc.id))
+                .cloned()
+                .collect();
+            if subset.is_empty() || subset.len() != declared_ids.len() {
+                return Err(RecoveryFailure::new(
+                    FailureCode::Internal,
+                    FailureOperation::Render,
+                    "recovery census report is inconsistent",
+                ));
+            }
+            subset
+        } else {
+            let root = request.source_roots.get(harness);
+            let applicable: Vec<_> = drivers
+                .iter()
+                .filter(|&(driver, _)| root.is_none_or(|r| driver.applies_to_recovery_root(r)))
+                .cloned()
+                .collect();
+            if applicable.is_empty() {
+                drivers
+            } else {
+                applicable
+            }
+        };
+        for (driver_index, (driver, descriptor)) in selected_drivers.iter().enumerate() {
             plans.push(DriverPlan {
                 driver: Some(*driver),
                 descriptor: Some(descriptor.clone()),
                 harness: *harness,
                 allocation: AllocatedBudget {
-                    entries: share(harness_share.entries, driver_index, drivers.len()),
+                    entries: share(harness_share.entries, driver_index, selected_drivers.len()),
                     metadata_reads: share(
                         harness_share.metadata_reads,
                         driver_index,
-                        drivers.len(),
+                        selected_drivers.len(),
                     ),
-                    candidates: share(harness_share.candidates, driver_index, drivers.len()),
+                    candidates: share(
+                        harness_share.candidates,
+                        driver_index,
+                        selected_drivers.len(),
+                    ),
                     metadata_bytes: share(
                         harness_share.metadata_bytes,
                         driver_index,
-                        drivers.len(),
+                        selected_drivers.len(),
                     ),
                 },
             });
@@ -948,7 +998,7 @@ impl DriverRegistry {
         cancellation: &Cancellation,
     ) -> Result<RecoveryCensusReport, RecoveryFailure> {
         let admitted = request.validate()?;
-        let plans = make_plans(self, request)?;
+        let plans = make_plans(self, request, None)?;
         if mandatory_envelope_bound(&plans) > request.limits.max_report_bytes {
             return Err(RecoveryFailure::new(
                 FailureCode::InvalidRequest,
@@ -1252,6 +1302,14 @@ fn validate_report(
             || item.allocated.metadata_reads != plan.allocation.metadata_reads
             || item.allocated.candidates != plan.allocation.candidates
             || item.allocated.metadata_bytes != plan.allocation.metadata_bytes
+            || (!item.executed
+                && (item.reasons != ["budget_unallocated"]
+                    && item.reasons != ["unsupported_driver"]))
+            || (item.executed
+                && (item.allocated.entries == 0
+                    || item.allocated.metadata_reads == 0
+                    || item.allocated.candidates == 0
+                    || item.allocated.metadata_bytes == 0))
             || (item.complete != (item.reasons == ["complete"]))
             || (item.driver.is_none() && item.executed)
             || item.complete && !item.executed
