@@ -223,6 +223,30 @@ git -C "$repo" switch -q feature
 refused 'CROWPRIMS_SURFACE_PR_TEXT is required' ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1
 passes ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_PR_TEXT="$scratch/pr-clean.md"
 passes ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release
+grep -q '^\[ok\] audit-publish$' "$scratch/out"
+# Release scope runs audit-publish across all refs on origin when configured (or
+# local refs otherwise): a danger-pattern branch or a non-HEAD branch carrying a
+# protected term blocks release scope even when HEAD itself is clean.
+bare_origin="$scratch/origin.git"
+git init -q --bare "$bare_origin"
+git -C "$repo" remote add origin "$bare_origin"
+git -C "$repo" push -q origin main:main
+passes ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release
+git -C "$repo" branch backup/pre-rewrite HEAD
+git -C "$repo" push -q origin backup/pre-rewrite:backup/pre-rewrite
+refused '\[block\] audit-publish' ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release
+git -C "$repo" push -q origin --delete backup/pre-rewrite
+git -C "$repo" branch -D backup/pre-rewrite >/dev/null
+git -C "$repo" switch -q -c side-leak
+printf 'leak on side ref %s\n' "$term" >"$repo/side.txt"
+git -C "$repo" add side.txt
+git -C "$repo" commit -qm 'side commit'
+git -C "$repo" push -q origin side-leak:side-leak
+git -C "$repo" switch -q feature
+git -C "$repo" branch -D side-leak >/dev/null
+refused '\[block\] audit-publish' ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release
+git -C "$repo" push -q origin --delete side-leak
+git -C "$repo" remote remove origin
 # A missing base is an error, not an empty commit range.
 refused 'base no-such-ref not found' ${cat_ok[@]+"${cat_ok[@]}"} CROWPRIMS_SURFACE_BASE=no-such-ref
 [[ "$(uname -s)" != Darwin || "${case_checked:-0}" == 1 ]] || { echo 'error: the case-alias controls did not run on macOS' >&2; exit 1; }

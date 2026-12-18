@@ -21,7 +21,7 @@ released_yamlprims="$(awk '$1 == "release" { print $2 }' "$root/config/yamlprims
 
 # Version output in each tool's own format, at or above its declared minimum.
 # (Plain functions, not associative arrays: macOS ships bash 3.2.)
-tools_stubbed='git gh jq gpg minisign'
+tools_stubbed='git gh jq gpg minisign licvet'
 good() {
 	case "$1" in
 	git) echo 'git version 2.54.0 (Apple Git-157)' ;;
@@ -29,6 +29,7 @@ good() {
 	jq) echo 'jq-1.7.1' ;;
 	gpg) echo 'gpg (GnuPG) 2.2.0' ;;
 	minisign) echo 'minisign 0.11' ;;
+	licvet) echo 'licvet 0.1.0 (commit fd1c445)' ;;
 	esac
 }
 # Below the minimum, in the same formats; jq-1.6 and minisign 0.10 have two parts.
@@ -39,6 +40,7 @@ old() {
 	jq) echo 'jq-1.6' ;;
 	gpg) echo 'gpg (GnuPG) 2.1.23' ;;
 	minisign) echo 'minisign 0.10' ;;
+	licvet) echo 'licvet 0.0.9' ;;
 	esac
 }
 stub() {
@@ -93,7 +95,7 @@ passes release
 passes dev
 # Each tool's version format is parsed to the right number.
 doctor release
-for line in 'git 2.54.0' 'gh 2.94.0' 'jq 1.7.1' 'gpg 2.2.0' 'minisign 0.11' "yamlprims $released_yamlprims"; do
+for line in 'git 2.54.0' 'gh 2.94.0' 'jq 1.7.1' 'gpg 2.2.0' 'minisign 0.11' 'licvet 0.1.0' "yamlprims $released_yamlprims"; do
 	grep -q "^\[ok\] $line (minimum" "$scratch/out" || { echo "error: did not read '$line'" >&2; cat "$scratch/out" >&2; exit 1; }
 done
 doctor dev

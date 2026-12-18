@@ -140,9 +140,9 @@ real_python3="$(command -v python3)"
 mkdir -p "$fixture_dir/no-pwd-py-bin"
 cat >"$fixture_dir/no-pwd-py-bin/python3" <<SH
 #!/usr/bin/env bash
-if [[ "\${1:-}" == "-I" ]]; then shift; fi
+while [[ "\${1:-}" == -* && "\${1:-}" != "-" ]]; do shift; done
 if [[ "\${1:-}" == "-" ]]; then shift; fi
-exec "$real_python3" -I -c 'import sys; sys.modules["pwd"] = None; exec(sys.stdin.read())' "\$@"
+exec "$real_python3" -I -B -c 'import sys; sys.modules["pwd"] = None; exec(sys.stdin.read())' "\$@"
 SH
 chmod +x "$fixture_dir/no-pwd-py-bin/python3"
 call tag_key_home PATH="$fixture_dir/no-pwd-py-bin:$PATH" USERPROFILE="$fixture_dir/fake-home" CROWPRIMS_GPG_HOMEDIR="$fixture_dir/ext-gpg"

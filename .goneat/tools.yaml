@@ -21,7 +21,7 @@
 scopes:
   release:
     description: Host tools the maintainer release ceremony runs
-    tools: [git, gh, jq, python3, gpg, minisign, yamlprims]
+    tools: [git, gh, jq, python3, gpg, minisign, licvet, yamlprims]
   dev:
     description: Host tools for make check
     tools: [git, jq, python3, yamlprims]
@@ -98,6 +98,18 @@ tools:
       windows: [scoop]
     version_scheme: semver
     minimum_version: 0.11.0
+  licvet:
+    name: licvet
+    description: Standard SPDX license text verification for repository and vendored licenses
+    kind: system
+    detect_command: licvet --version
+    platforms: [darwin, linux, windows]
+    installer_priority:
+      darwin: [manual]
+      linux: [manual]
+      windows: [manual]
+    version_scheme: semver
+    minimum_version: 0.1.0
   yamlprims:
     name: yamlprims
     description: YAML reader for the workflow checkers (CROWPRIMS_YAMLPRIMS_BIN; CI and release validation only)

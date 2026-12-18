@@ -14,7 +14,7 @@ mkdir -p "$fixture/scripts" "$fixture/docs/security" "$fixture/docs/releases" "$
 chmod 700 "$scratch/home"
 cp "$root/scripts/"{release-post-tag-selector.sh,verify-staged-public.sh,verify-public-keys.sh,release-common.sh,release-decernor.sh,release-insert-anchors.sh,install-release-anchors.sh,release-gh.sh} "$fixture/scripts/"
 mkdir -p "$fixture/config/release"
-cp "$root/config/release/binary-platforms.txt" "$fixture/config/release/"
+cp "$root/config/release/binary-platforms.txt" "$root/config/release/release-definition.json" "$fixture/config/release/"
 decernor="${CROWPRIMS_DECERNOR_BIN:-$(command -v decernor)}"
 CROWPRIMS_DECERNOR_BIN="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$decernor")"
 export CROWPRIMS_DECERNOR_BIN
@@ -140,9 +140,9 @@ real_python3="$(command -v python3)"
 mkdir -p "$scratch/no-pwd-py-bin"
 cat >"$scratch/no-pwd-py-bin/python3" <<SH
 #!/usr/bin/env bash
-if [[ "\${1:-}" == "-I" ]]; then shift; fi
+while [[ "\${1:-}" == -* && "\${1:-}" != "-" ]]; do shift; done
 if [[ "\${1:-}" == "-" ]]; then shift; fi
-exec "$real_python3" -I -c 'import sys; sys.modules["pwd"] = None; exec(sys.stdin.read())' "\$@"
+exec "$real_python3" -I -B -c 'import sys; sys.modules["pwd"] = None; exec(sys.stdin.read())' "\$@"
 SH
 chmod +x "$scratch/no-pwd-py-bin/python3"
 env PATH="$scratch/no-pwd-py-bin:$PATH" USERPROFILE="$scratch/fake-home" CROWPRIMS_GPG_HOMEDIR="$scratch/home" "$fixture/scripts/release-post-tag-selector.sh" "$scratch/assets"

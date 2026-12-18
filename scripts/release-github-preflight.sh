@@ -6,6 +6,9 @@
 #      non_fast_forward with only OrganizationAdmin bypass.
 #   2. Immutable releases must be enabled on the repository via the authoritative
 #      `repos/lanytehq/crowprims/immutable-releases` settings endpoint.
+#   3. Outside GitHub Actions, the repository visibility must match the declared
+#      visibility in config/release/release-definition.json (`public`), because
+#      GitHub release attestations on Free/Pro/Team plans require a public repo.
 # Nothing here publishes; the repository has no deployment environment.
 #
 # Usage: scripts/release-github-preflight.sh [--read-only | --full]
@@ -94,5 +97,17 @@ check_immutable_releases() {
 	die "could not read repos/$CROWPRIMS_REPOSITORY/immutable-releases (authoritative immutable_releases setting required)"
 }
 
+check_repository_visibility() {
+	local expected repo_json
+	expected="$(release_definition_query expected-visibility)" || die "could not read expected_visibility from release-definition.json"
+	[[ "$expected" == "public" ]] || return 0
+	repo_json="$(release_gh api "repos/$CROWPRIMS_REPOSITORY" 2>/dev/null)" ||
+		die "could not read repository metadata for $CROWPRIMS_REPOSITORY"
+	jq -e '.private == false and (.visibility == null or .visibility == "public")' >/dev/null <<<"$repo_json" ||
+		die "repository $CROWPRIMS_REPOSITORY is not public (immutable release attestations require public visibility)"
+	echo "[ok] GitHub repository visibility: public"
+}
+
 check_tag_ruleset
 check_immutable_releases
+check_repository_visibility

@@ -14,8 +14,9 @@ git init -q -b main "$repo"
 git -C "$repo" config user.name fixture
 git -C "$repo" config user.email fixture@example.invalid
 git -C "$repo" remote add origin https://github.com/lanytehq/crowprims.git
-mkdir -p "$repo/scripts" "$scratch/api" "$scratch/bin"
+mkdir -p "$repo/scripts" "$repo/config/release" "$scratch/api" "$scratch/bin"
 cp "$root/scripts/"{release-github-preflight.sh,release-common.sh,release-gh.sh,release-tag-common.sh} "$repo/scripts/"
+cp "$root/config/release/"{release-definition.json,binary-platforms.txt} "$repo/config/release/"
 chmod +x "$repo/scripts/release-github-preflight.sh"
 printf '0.1.3\n' >"$repo/VERSION"
 
@@ -66,6 +67,10 @@ JSON
 	cat >"$scratch/api/release-v0.1.4.json" <<'JSON'
 {"tag_name": "v0.1.4", "draft": false, "immutable": true}
 JSON
+
+	cat >"$scratch/api/repo.json" <<'JSON'
+{"private": false, "visibility": "public"}
+JSON
 }
 
 cat >"$scratch/bin/gh" <<'SH'
@@ -93,6 +98,9 @@ repos/lanytehq/crowprims/immutable-releases)
 	;;
 repos/lanytehq/crowprims/releases/tags/v0.1.4)
 	cat "$FIXTURE_API/release-v0.1.4.json"
+	;;
+repos/lanytehq/crowprims)
+	cat "$FIXTURE_API/repo.json"
 	;;
 *)
 	echo "unexpected endpoint: $endpoint" >&2
@@ -158,6 +166,12 @@ write_pristine_api
 jq '.enabled = false' "$scratch/api/immutable-releases.json" >"$scratch/api/tmp.json"
 mv "$scratch/api/tmp.json" "$scratch/api/immutable-releases.json"
 expect_refused "immutable_releases is not enabled"
+write_pristine_api
+
+# Public visibility negative control (attestations require public repo on Free/Pro/Team).
+jq '.private = true | .visibility = "private"' "$scratch/api/repo.json" >"$scratch/api/tmp.json"
+mv "$scratch/api/tmp.json" "$scratch/api/repo.json"
+expect_refused "repository lanytehq/crowprims is not public"
 write_pristine_api
 
 # Under GITHUB_ACTIONS=true (contents: read GITHUB_TOKEN without Administration

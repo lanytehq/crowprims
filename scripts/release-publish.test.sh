@@ -18,7 +18,7 @@ git -C "$fixture" config user.email fixture@example.invalid
 git -C "$fixture" config commit.gpgsign false
 mkdir -p "$fixture/scripts" "$fixture/config/release" "$scratch/local" "$scratch/remote" "$scratch/state" "$scratch/bin"
 cp "$fixture_root/scripts/"{release-common.sh,release-gh.sh,release-publish.sh,release-verify-publication.sh,validate-release-assets.sh,verify-checksums.sh,release-create-draft.sh,upload-release-assets.sh} "$fixture/scripts/"
-cp "$fixture_root/config/release/binary-platforms.txt" "$fixture/config/release/"
+cp "$fixture_root/config/release/binary-platforms.txt" "$fixture_root/config/release/release-definition.json" "$fixture/config/release/"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/verify-staged-public.sh"
 # Signatures verify locally; SIG_FAIL_PUBLISHED=1 fails them on the downloaded set.
 cat >"$fixture/scripts/verify-signatures.sh" <<'SH'
@@ -190,7 +190,7 @@ outcome 0 complete 'outcome=complete' publish
 reset_remote
 outcome 21 published-verification-failed 'is not immutable' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
 evidence="$(sed -n 's/^evidence: //p' "$scratch/out")"
-[[ "$evidence" == "$scratch/evidence/v1.2.3-"* && -d "$evidence" && "$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$evidence")" == 700 ]] || {
+[[ "$evidence" == "$scratch/evidence/v1.2.3-"* && -d "$evidence" && ! -L "$evidence" && "$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "o"))' "$evidence")" == 700 ]] || {
 	echo "error: no private evidence directory was named: $evidence" >&2
 	exit 1
 }
@@ -230,6 +230,16 @@ if grep -q '^evidence: ' "$scratch/out"; then
 	exit 1
 fi
 rm -f "$scratch/evidence"
+mkdir "$scratch/symlink-target"
+ln -s "$scratch/symlink-target" "$scratch/evidence"
+reset_remote
+outcome 21 published-verification-failed 'is not immutable' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
+grep -q "^warning: the diagnostics could not be kept under $scratch/evidence$" "$scratch/out"
+[[ -z "$(find "$scratch/symlink-target" -mindepth 1 -print)" ]] || {
+	echo 'error: diagnostics were written through a symlinked evidence directory' >&2
+	exit 1
+}
+rm -rf "$scratch/evidence" "$scratch/symlink-target"
 reset_remote
 outcome 21 published-verification-failed 'is not immutable (immutable=false)' env IMMUTABLE=false ./scripts/release-publish.sh "$scratch/local"
 reset_remote
@@ -365,4 +375,72 @@ expect_fail_with 'pre-publication record .* is required' ./scripts/release-verif
 sed 's/^tag=v1.2.3$/tag=v1.2.2/' "$scratch/record.saved" >"$scratch/local.record"
 expect_fail_with 'is not a pre-publication record for v1.2.3' ./scripts/release-verify-publication.sh "$scratch/local"
 mv "$scratch/record.saved" "$scratch/local.record"
+
+# Private repository visibility, invalid publication intent, and in-checkout
+# pre-publication record paths are all refused before --draft=false is sent.
+reset_remote
+outcome 10 staged-unpublished 'repository visibility' env REPO_PRIVATE=1 ./scripts/release-publish.sh "$scratch/local"
+reset_remote
+outcome 10 staged-unpublished 'publication intent' env CROWPRIMS_RELEASE_PRERELEASE=true CROWPRIMS_RELEASE_LATEST=true ./scripts/release-publish.sh "$scratch/local"
+mkdir -p "$fixture/dist"
+cp -R "$scratch/local" "$fixture/dist/release"
+cp "$scratch/local.anchor" "$fixture/dist/release.anchor"
+reset_remote
+outcome 10 staged-unpublished 'pre-publication record' ./scripts/release-publish.sh "$fixture/dist/release"
+grep -q 'pre-publication record must live outside the checkout' "$scratch/out"
+rm -rf "$fixture/dist"
+
+# External CROWPRIMS_RELEASE_RECORD_FILE and CROWPRIMS_RELEASE_LATEST=false work end-to-end.
+mkdir -p "$scratch/ext-records"
+reset_remote
+outcome 0 complete 'outcome=complete' env CROWPRIMS_RELEASE_RECORD_FILE="$scratch/ext-records/v1.2.3-nonlatest.record" \
+	CROWPRIMS_RELEASE_LATEST=false LATEST=v1.2.2 ./scripts/release-publish.sh "$scratch/local"
+grep -qx 'release edit v1.2.3 --repo lanytehq/crowprims --draft=false --prerelease=false --latest=false' "$scratch/calls"
+grep -qx 'latest=false' "$scratch/ext-records/v1.2.3-nonlatest.record"
+grep -qx 'prerelease=false' "$scratch/ext-records/v1.2.3-nonlatest.record"
+# Under latest=false, an unreadable latest endpoint (HTTP 503) fails closed with
+# outcome 27, whereas HTTP 404 (no non-prerelease release exists yet) passes.
+outcome 27 published-verification-failed 'the latest release could not be read' \
+	env CROWPRIMS_RELEASE_RECORD_FILE="$scratch/ext-records/v1.2.3-nonlatest.record" LATEST_DOWN=1 \
+	./scripts/release-verify-publication.sh "$scratch/local"
+outcome 0 complete 'outcome=complete' \
+	env CROWPRIMS_RELEASE_RECORD_FILE="$scratch/ext-records/v1.2.3-nonlatest.record" LATEST_404=1 \
+	./scripts/release-verify-publication.sh "$scratch/local"
+
+# Post-publication notes_sha256 binding: tampered published notes fail 27;
+# CRLF / trailing-newline published notes normalize and pass; archived v0.4.1
+# records without notes_sha256 / prerelease / latest remain compatible.
+outcome 27 published-verification-failed 'notes differ from the pre-publication record' \
+	env PUBLISHED_BODY='tampered published body' ./scripts/release-verify-publication.sh "$scratch/local"
+outcome 0 complete 'outcome=complete' \
+	env PUBLISHED_BODY=$'synthetic release-notes-v1.2.3.md\r\n\n' ./scripts/release-verify-publication.sh "$scratch/local"
+grep -Ev '^(notes_sha256|prerelease|latest)=' "$scratch/local.record" >"$scratch/ext-records/legacy-v041.record"
+outcome 0 complete 'outcome=complete' \
+	env CROWPRIMS_RELEASE_RECORD_FILE="$scratch/ext-records/legacy-v041.record" ./scripts/release-verify-publication.sh "$scratch/local"
+
+# Empty CROWPRIMS_RELEASE_LATEST or CROWPRIMS_RELEASE_PRERELEASE fails closed,
+# and an inherited CROWPRIMS_DECLARATION_COMMIT pointing at a private-visibility
+# commit cannot bypass the anchored public-visibility requirement.
+reset_remote
+outcome 10 staged-unpublished 'publication intent' env CROWPRIMS_RELEASE_LATEST= ./scripts/release-publish.sh "$scratch/local"
+git -C "$fixture" switch -q -c side-private
+jq '.expected_visibility = "private"' "$fixture/config/release/release-definition.json" >"$scratch/private-def.json"
+cp "$scratch/private-def.json" "$fixture/config/release/release-definition.json"
+git -C "$fixture" add config/release/release-definition.json
+git -C "$fixture" commit -qm 'side private declaration'
+private_commit="$(git -C "$fixture" rev-parse HEAD)"
+git -C "$fixture" switch -q main
+git -C "$fixture" branch -D side-private >/dev/null
+reset_remote
+outcome 10 staged-unpublished 'repository visibility' env CROWPRIMS_DECLARATION_COMMIT="$private_commit" REPO_PRIVATE=1 ./scripts/release-publish.sh "$scratch/local"
+
+# Unresolved macOS /tmp and mktemp (/var/folders) paths work for external records
+# and evidence roots, while release-verify-publication surfaces the checkout refusal.
+raw_tmp_root="$(mktemp -d /tmp/crowprims-pub-raw.XXXXXX)"
+reset_remote
+outcome 0 complete 'outcome=complete' env CROWPRIMS_RELEASE_EVIDENCE_ROOT="$raw_tmp_root" ./scripts/release-publish.sh "$scratch/local"
+[[ -f "$raw_tmp_root/v1.2.3/release.record" ]]
+rm -rf "$raw_tmp_root"
+expect_fail_with 'pre-publication record must live outside the checkout' ./scripts/release-verify-publication.sh "$fixture/dist/release"
+
 echo '[ok] publication outcomes: record, remote recheck, intent, immutability, tag binding, bytes, signatures and attestations'

@@ -19,8 +19,11 @@ per_release=(
 	CROWPRIMS_EXPECTED_TAG_OBJECT
 	CROWPRIMS_EXPECTED_COMMIT
 	CROWPRIMS_RELEASE_ANCHOR_FILE
+	CROWPRIMS_RELEASE_RECORD_FILE
 	CROWPRIMS_RELEASE_RUN_ID
 	CROWPRIMS_RELEASE_RUN_ATTEMPT
+	CROWPRIMS_RELEASE_LATEST
+	CROWPRIMS_RELEASE_PRERELEASE
 )
 
 mode="${1:-}"
@@ -144,6 +147,51 @@ check_expected() {
 }
 check_expected CROWPRIMS_EXPECTED_TAG_OBJECT "${CROWPRIMS_EXPECTED_TAG_OBJECT:-}" "$tag_object" "$anchor_object"
 check_expected CROWPRIMS_EXPECTED_COMMIT "${CROWPRIMS_EXPECTED_COMMIT:-}" "$tag_commit" "$anchor_commit"
+
+if [[ -n "${CROWPRIMS_RELEASE_PRERELEASE+x}" || -n "${CROWPRIMS_RELEASE_LATEST+x}" ]]; then
+	intent_err="$(mktemp)"
+	if intent_out="$(release_intent 2>"$intent_err")"; then
+		read -r want_pre want_lat <<<"$intent_out"
+		ok "release intent prerelease=$want_pre latest=$want_lat"
+	else
+		problem "$(sed 's/^error: //' "$intent_err" | tr '\n' ' ')"
+	fi
+	rm -f "$intent_err"
+fi
+
+if [[ -n "${CROWPRIMS_RELEASE_RECORD_FILE+x}" ]]; then
+	record_raw="$CROWPRIMS_RELEASE_RECORD_FILE"
+	record_err="$(mktemp)"
+	if [[ "$record_raw" != /* ]]; then
+		problem "CROWPRIMS_RELEASE_RECORD_FILE='$record_raw' is not an absolute path"
+	elif ! record_checked="$(CROWPRIMS_RELEASE_TAG="$tag" release_record_path "$root/dist/release" 2>"$record_err")"; then
+		problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_raw is invalid: $(sed 's/^error: //' "$record_err" | tr '\n' ' ')"
+	elif [[ -L "$record_checked" || (-e "$record_checked" && ! -f "$record_checked") ]]; then
+		problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked exists but is not a regular file"
+	elif [[ ! -e "$record_checked" ]]; then
+		ok "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked is not recorded yet"
+	else
+		rec_tag="$(release_record_field "$record_checked" tag 2>/dev/null || true)"
+		rec_obj="$(release_record_field "$record_checked" object 2>/dev/null || true)"
+		rec_commit="$(release_record_field "$record_checked" commit 2>/dev/null || true)"
+		rec_sigs="$(release_record_field "$record_checked" signatures 2>/dev/null || true)"
+		if [[ -z "$rec_tag" || ! "$rec_obj" =~ ^[0-9a-f]{40}$ || ! "$rec_commit" =~ ^[0-9a-f]{40}$ || "$rec_sigs" != verified ]] ||
+			! grep -q '^asset=[0-9a-f]\{64\} [0-9][0-9]* [^/ ]\{1,\}$' "$record_checked"; then
+			problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked is malformed"
+		elif [[ "$rec_tag" != "$tag" ]]; then
+			problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked records $rec_tag, not $tag"
+		elif [[ "$rec_commit" != "$release_commit" ]]; then
+			problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked records commit $rec_commit, but $where is $release_commit"
+		elif [[ -n "$anchor_object" && "$rec_obj" != "$anchor_object" ]]; then
+			problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked records object $rec_obj, which differs from anchor ($anchor_object)"
+		elif [[ -n "$tag_object" && "$rec_obj" != "$tag_object" ]]; then
+			problem "CROWPRIMS_RELEASE_RECORD_FILE=$record_checked records object $rec_obj, local tag $tag is $tag_object"
+		else
+			ok "CROWPRIMS_RELEASE_RECORD_FILE records $tag"
+		fi
+	fi
+	rm -f "$record_err"
+fi
 
 # A selected workflow run must be a run for this tag at the release commit.
 check_run() {

@@ -6,6 +6,7 @@ AGENTS.local.md
 /.env
 /.env.*
 .env*.local
+.grok/
 .scratch/
 tmp/
 .DS_Store

@@ -1,8 +1,8 @@
 SHELL := bash
 VERSION_FILE := VERSION
 
-.PHONY: all help build test fmt fmt-check lint schema check-controllers-v0 deny precommit check clean demo-release demo-recovery-census demo-session-census version-set version-sync version-check version-patch version-minor version-major
-.PHONY: content-check jq-portability workflow-pin doctor surface-scan
+.PHONY: all help build test fmt fmt-check lint schema check-controllers-v0 deny precommit check prepush pr-final clean demo-release demo-recovery-census demo-session-census version-set version-sync version-check version-patch version-minor version-major
+.PHONY: content-check license-check source-check jq-portability workflow-pin doctor surface-scan
 
 all: check
 
@@ -21,6 +21,10 @@ help:
 	@echo "  version-minor        Bump minor version (0.1.0 -> 0.2.0)"
 	@echo "  version-major        Bump major version (0.1.0 -> 1.0.0)"
 	@echo "  content-check        Refuse local paths, private keys, tokens and commit markers in tracked files"
+	@echo "  license-check        Verify LICENSE/NOTICE files, NC LLC wording, and licvet SPDX coverage"
+	@echo "  source-check         Verify HEAD release source is inert for Cargo and publish = false"
+	@echo "  prepush              Run check plus optional surface-scan before pushing"
+	@echo "  pr-final             Run check plus required surface-scan (needs CROWPRIMS_SURFACE_PR_TEXT)"
 	@echo "  workflow-pin         Every workflow matches its reviewed digest and is read-only (CROWPRIMS_YAMLPRIMS_BIN)"
 	@echo "  release-tooling-test Synthetic release-tooling controls (no operator keys or credentials)"
 	@echo "  release-*            Release ceremony targets; see RELEASE_CHECKLIST.md"
@@ -46,14 +50,19 @@ schema:
 	goneat validate schemas --enable-meta --fail-on high
 
 check-controllers-v0:
-	python3 -I tools/validate-controllers-v0.py
+	python3 -I -B tools/validate-controllers-v0.py
 
 deny:
 	cargo deny check
 
 precommit: fmt-check lint schema check-controllers-v0
 
-check: precommit test deny content-check jq-portability
+check: precommit test deny content-check license-check source-check jq-portability
+
+prepush: check surface-scan ## Run check plus optional surface-scan
+
+pr-final: check ## Run check plus required PR surface-scan (needs LIMENSAFE_CATALOG_PATH and CROWPRIMS_SURFACE_PR_TEXT)
+	@CROWPRIMS_SURFACE_SCAN_REQUIRED=1 scripts/surface-scan.sh
 
 clean:
 	cargo clean
@@ -119,12 +128,13 @@ version-sync: ## Sync VERSION file to Cargo workspace
 		cargo set-version --workspace "$$ver"; \
 		echo "[ok] Synced Cargo workspace to $$ver"; \
 	else \
-		python3 -c "import pathlib, re, sys; \
+		python3 -I -B -c "import pathlib, re, sys; \
 ver = sys.argv[1]; \
 p = pathlib.Path('Cargo.toml'); \
 text = p.read_text(); \
-text, n = re.subn(r'(?m)^version = \"[^\"]*\"', 'version = \"%s\"' % ver, text, count=1); \
-text, m = re.subn(r'(?m)^(crowprims-(sessions|testkit) = \{ version = \")[^\"]*(\")', r'\g<1>%s\g<3>' % ver, text); \
+text, _ = re.subn(r'(?m)^version = \"[^\"]*\"', 'version = \"%s\"' % ver, text, count=1); \
+text, _ = re.subn(r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bversion = \")[^\"]*(\"[^}\n]*\bpath = \"crates/)', r'\g<1>%s\g<2>' % ver, text); \
+text, _ = re.subn(r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bpath = \"crates/[^\"\n]*\"[^}\n]*\bversion = \")[^\"]*(\")', r'\g<1>%s\g<2>' % ver, text); \
 p.write_text(text); \
 print('[ok] Synced Cargo workspace to %s' % ver)" "$$ver"; \
 	fi
@@ -141,6 +151,12 @@ version-check: ## Validate version consistency across files
 # committed blobs at HEAD.
 content-check: ## Refuse local paths, private keys, tokens and commit markers in tracked files
 	@python3 -I -B scripts/content-check.py
+
+license-check: ## Verify LICENSE/NOTICE files, NC LLC wording, and licvet SPDX coverage
+	@scripts/license-check.sh
+
+source-check: ## Verify HEAD release source is inert for Cargo and publish = false
+	@python3 -I -B scripts/release-source-check.py HEAD
 
 jq-portability: ## jq variables are valid in jq 1.6 and 1.7; scripts parse under bash 3.2
 	@scripts/jq-portability.sh
@@ -180,6 +196,9 @@ surface-scan: ## Public-surface scan (tree, commit messages, branch) when LIMENS
 #   CROWPRIMS_MINISIGN_KEY            minisign secret key locator (signing only)
 #   CROWPRIMS_MINISIGN_PUB_EXPORT     approved minisign public key (first pin export only)
 #   CROWPRIMS_RELEASE_ANCHOR_FILE     external ceremony anchor record
+#   CROWPRIMS_RELEASE_RECORD_FILE     external pre-publication record (or CROWPRIMS_RELEASE_EVIDENCE_ROOT)
+#   CROWPRIMS_RELEASE_LATEST          publication intent boolean (default true)
+#   CROWPRIMS_RELEASE_PRERELEASE      publication intent boolean (default false)
 #
 # The public pins are committed (docs/security, keys/, config/release) and
 # every verify and staging step reads them from the tagged commit. CI holds
@@ -221,7 +240,8 @@ release-preflight: ## Pre-tag gate on a clean main synced with origin
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "error: HEAD differs from origin/main"; exit 1; }
 	scripts/release-github-preflight.sh
 	@# The source to be tagged must be inert for Cargo before anything builds it.
-	python3 -I scripts/release-source-check.py HEAD
+	python3 -I -B scripts/release-source-check.py HEAD
+	CROWPRIMS_LICENSE_CHECK_REQUIRED=1 scripts/license-check.sh
 	$(MAKE) check version-check workflow-pin release-tooling-test
 	CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release scripts/surface-scan.sh
 	@notes="docs/releases/v$$(tr -d ' \t\r\n' < $(VERSION_FILE)).md"; \
@@ -272,10 +292,10 @@ release-insert-anchors: ## Derive the fingerprint anchors with decernor (refuses
 release-source-check: ## The tagged release source is inert for Cargo (git plumbing only)
 	$(REQUIRE_RELEASE_TAG)
 	@commit="$$(git rev-parse --verify --quiet "refs/tags/$(CROWPRIMS_RELEASE_TAG)^{commit}")" || { echo "error: $(CROWPRIMS_RELEASE_TAG) is absent"; exit 1; }; \
-	python3 -I scripts/release-source-check.py "$$commit"
+	python3 -I -B scripts/release-source-check.py "$$commit"
 
-release-clean: ## Remove dist/release, dist/published, their anchors and the pre-publication record
-	rm -rf "$(DIST_RELEASE)" "$(DIST_RELEASE).anchor" "$(DIST_RELEASE).record" "$(DIST_PUBLISHED)" "$(DIST_PUBLISHED).anchor"
+release-clean: ## Remove dist/release, dist/published, and their staging anchors (records live outside checkout)
+	rm -rf "$(DIST_RELEASE)" "$(DIST_RELEASE).anchor" "$(DIST_PUBLISHED)" "$(DIST_PUBLISHED).anchor"
 
 release-download: ## Fetch the exact successful tag-workflow artifacts
 	$(REQUIRE_RELEASE_TAG)

@@ -3,11 +3,12 @@
 # Maintainer promotion of a verified, exact draft release, then an independent
 # read of the published result (scripts/release-verify-publication.sh).
 #
-# Before publication the staged set is verified again, the pre-publication
-# record is written beside it (dist/release.record), and the remote draft is
-# re-read and compared with that record, and the draft's notes and prerelease
-# flag with the tagged release notes and the declared intent. Only then is the
-# draft published, with the declared intent: not a prerelease, marked latest.
+# Before publication the staged set is verified again, the external
+# pre-publication record is written (release_record_path), the remote draft is
+# re-read and compared with that record, the draft's notes and prerelease flag
+# are compared with the tagged release notes and the declared intent, and the
+# repository is verified to be public so GitHub mints the immutable release
+# attestation. Only then is the draft published with the declared intent.
 #
 # Outcome (exit status, also printed as "outcome=<name> cause=<cause>"):
 #   0      complete: published, immutable and verified
@@ -76,19 +77,29 @@ false)
 	;;
 esac
 
+check 'publication intent' in_child release_intent >/dev/null
+intent="$(release_intent)"
+read -r want_prerelease want_latest <<<"$intent"
+
 check 'staged inventory' "$root/scripts/validate-release-assets.sh" "$directory" signed
 check 'staged checksums' "$root/scripts/verify-checksums.sh" "$directory"
 check 'staged public material' "$root/scripts/verify-staged-public.sh" "$directory"
 check 'staged signatures' "$root/scripts/verify-signatures.sh" "$directory"
 check 'tag identity' in_child require_published_anchor "$directory"
+check 'repository visibility' in_child verify_repository_public_visibility "$directory"
 check 'pre-publication record' in_child write_publication_record "$directory"
 check 'remote draft differs from the pre-publication record' in_child verify_remote_release_record "$directory"
 check 'draft notes or prerelease flag differ from the declared release' in_child verify_draft_metadata "$directory"
-# Immediately before the publication request, the tag and declaration again.
+# Immediately before the publication request, the tag, declaration and visibility again.
 check 'tag identity' in_child require_published_anchor "$directory"
+check 'repository visibility' in_child verify_repository_public_visibility "$directory"
 
+latest_flag="--latest"
+if [[ "$want_latest" == false ]]; then
+	latest_flag="--latest=false"
+fi
 status=0
-release_gh release edit "$tag" --repo "$CROWPRIMS_REPOSITORY" --draft=false --prerelease=false --latest || status=$?
+release_gh release edit "$tag" --repo "$CROWPRIMS_REPOSITORY" --draft=false --prerelease="$want_prerelease" "$latest_flag" || status=$?
 if ((status != 0)); then
 	echo "warning: the publication request failed (exit $status); reading the actual release state" >&2
 fi

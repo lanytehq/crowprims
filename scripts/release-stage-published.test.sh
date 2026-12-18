@@ -17,7 +17,7 @@ git -C "$repo" config commit.gpgsign false
 mkdir -p "$repo/scripts" "$repo/config/release" "$repo/keys" "$repo/docs/security" "$repo/docs/releases" \
 	"$scratch/remote" "$scratch/state" "$scratch/bin"
 cp "$fixture_root/scripts/"{release-stage-published.sh,release-common.sh,release-gh.sh,release-decernor.sh,verify-checksums.sh,validate-release-assets.sh} "$repo/scripts/"
-cp "$fixture_root/config/release/binary-platforms.txt" "$repo/config/release/"
+cp "$fixture_root/config/release/binary-platforms.txt" "$fixture_root/config/release/release-definition.json" "$repo/config/release/"
 for stub in verify-pinned-tag verify-public-keys verify-signatures release-verify-published-tag; do
 	printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$stub.sh"
 done

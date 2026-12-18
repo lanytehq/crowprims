@@ -14,9 +14,9 @@ git -C "$repo" init -q -b main
 git -C "$repo" config user.name fixture
 git -C "$repo" config user.email fixture@example.invalid
 git -C "$repo" config commit.gpgsign false
-printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n' >"$repo/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n' >"$repo/Cargo.toml"
 for crate in crowprims-cli crowprims-sessions; do
-	printf '[package]\nname = "%s"\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' "$crate" \
+	printf '[package]\nname = "%s"\npublish.workspace = true\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' "$crate" \
 		>"$repo/crates/$crate/Cargo.toml"
 	printf '// synthetic\n' >"$repo/crates/$crate/src/lib.rs"
 	printf 'synthetic\n' >"$repo/crates/$crate/README.md"
@@ -132,12 +132,12 @@ git -C "$repo" update-index --add --cacheinfo "100644,$blob,crates/crowprims-cli
 git -C "$repo" commit -qm lowercase-manifest
 refuse 'collides with'
 # Dependencies: crates.io or a crate in this tree only.
-core='[package]\nname = "crowprims-cli"\n'
+core='[package]\nname = "crowprims-cli"\npublish = false\n'
 dep() { printf "$core"'\n[%s]\n%s\n' "$1" "$2" >"$repo/crates/crowprims-cli/Cargo.toml"; fixture_commit "$repo" "dep-$1"; refuse "$3"; }
 dep dependencies 'evil = { git = "https://example.invalid/evil.git" }' 'dependencies.evil uses git; only an allowlisted'
 dep dependencies 'evil = { path = "/tmp/evil" }' 'dependencies.evil path must stay inside'
 dep dependencies 'evil = { path = "../../../outside" }' 'path must stay inside the tree'
-dep dependencies 'evil = { path = "../not-a-crate" }' 'path must name a crate in the tree'
+dep dependencies 'evil = { path = "../not-a-crate" }' 'path must name a crate under crates/ in the tree'
 dep dependencies 'evil = { version = "1", registry = "other" }' 'dependencies.evil uses registry'
 dep dev-dependencies 'evil = { git = "https://example.invalid/evil.git", rev = "abc" }' 'dev-dependencies.evil uses git; only an allowlisted'
 dep build-dependencies 'evil = { path = "C:/evil" }' 'build-dependencies.evil path must stay inside'
@@ -148,7 +148,7 @@ printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessio
 fixture_commit "$repo" workspace-git
 refuse 'workspace.dependencies.evil uses git; only an allowlisted'
 # The allowlisted git dependency, exactly as listed, passes in any table.
-ws='[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.dependencies]\n'
+ws='[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n\n[workspace.dependencies]\n'
 allowed='sysprims-proc = { version = "0.2.1", git = "https://github.com/3leaps/sysprims", tag = "v0.2.1" }'
 printf "$ws"'%s\n' "$allowed" >"$repo/Cargo.toml"
 fixture_commit "$repo" workspace-git-allowed
@@ -251,8 +251,60 @@ expect_fail_with 'checked-out bytes differ from the tagged blobs' \
 git -C "$repo" worktree remove --force "$tree"
 git -C "$repo" config --unset filter.synthetic.smudge
 git -C "$repo" reset -q --hard "$base"
-printf '[package]\nname = "crowprims-cli"\nreadme = "C:/Users/someone/secret.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+printf '[package]\nname = "crowprims-cli"\npublish = false\nreadme = "C:/Users/someone/secret.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
 fixture_commit "$repo" drive-path
 refuse 'package.readme must stay inside'
+
+# Underscore license_file alias is checked identically to license-file.
+printf '[package]\nname = "crowprims-cli"\npublish = false\nlicense_file = "/etc/hosts"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+fixture_commit "$repo" license-underscore-absolute
+refuse 'package.license_file must stay inside'
+printf '[package]\nname = "crowprims-cli"\npublish = false\nlicense_file = { workspace = true }\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+fixture_commit "$repo" inherited-license-underscore
+refuse 'package.license_file may not be inherited'
+
+# An in-tree Cargo.toml outside crates/ is refused as a path dependency target.
+mkdir -p "$repo/tools/helper/src"
+printf '[package]\nname = "helper"\npublish = false\n' >"$repo/tools/helper/Cargo.toml"
+printf 'pub fn h() {}\n' >"$repo/tools/helper/src/lib.rs"
+printf "$core"'\n[dependencies]\nhelper = { path = "../../tools/helper" }\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+fixture_commit "$repo" non-crates-path-dep
+refuse 'path must name a crate under crates/ in the tree'
+
+# Registry publication guard: publish = false is required across all workspace crates.
+printf '[package]\nname = "crowprims-cli"\nreadme = "README.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+fixture_commit "$repo" omitted-publish
+refuse 'package.publish must be false'
+printf '[package]\nname = "crowprims-cli"\npublish = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
+fixture_commit "$repo" true-publish
+refuse 'package.publish must be false'
+printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = ["crates-io"]\n' >"$repo/Cargo.toml"
+fixture_commit "$repo" workspace-publish-registry
+refuse 'workspace.package.publish must be false'
+# A root [package] or an extra in-tree manifest outside workspace-members.txt
+# must also carry effective publish = false.
+printf '[package]\nname = "root-pkg"\npublish = true\n\n[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n' >"$repo/Cargo.toml"
+fixture_commit "$repo" root-package-publish-true
+refuse 'Cargo.toml: package.publish must be false'
+git -C "$repo" reset -q --hard "$base"
+mkdir -p "$repo/crates/extra-unlisted/src"
+printf '[package]\nname = "extra-unlisted"\n' >"$repo/crates/extra-unlisted/Cargo.toml"
+printf 'pub fn f() {}\n' >"$repo/crates/extra-unlisted/src/lib.rs"
+fixture_commit "$repo" extra-unlisted-omitted-publish
+refuse 'crates/extra-unlisted/Cargo.toml: package.publish must be false'
+# Nested [workspace] tables and publish.workspace = true on unlisted crates are refused.
+git -C "$repo" reset -q --hard "$base"
+mkdir -p "$repo/nested/pkg/src"
+printf '[workspace]\nmembers = ["pkg"]\n\n[workspace.package]\npublish = true\n' >"$repo/nested/Cargo.toml"
+printf '[package]\nname = "nested-pkg"\npublish = { workspace = true }\n' >"$repo/nested/pkg/Cargo.toml"
+printf 'pub fn n() {}\n' >"$repo/nested/pkg/src/lib.rs"
+fixture_commit "$repo" nested-workspace-publish-true
+refuse 'nested \[workspace\] declarations are not allowed'
+git -C "$repo" reset -q --hard "$base"
+mkdir -p "$repo/crates/unlisted-inherit/src"
+printf '[package]\nname = "unlisted-inherit"\npublish = { workspace = true }\n' >"$repo/crates/unlisted-inherit/Cargo.toml"
+printf 'pub fn u() {}\n' >"$repo/crates/unlisted-inherit/src/lib.rs"
+fixture_commit "$repo" unlisted-workspace-inherit
+refuse 'crates/unlisted-inherit/Cargo.toml: package.publish must be false'
 
 echo '[ok] release source and git dependency allowlist controls passed'
