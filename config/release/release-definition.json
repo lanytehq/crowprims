@@ -1,0 +1,33 @@
+{
+  "schema_version": "1",
+  "profile": "PDR-0010",
+  "repository": "lanytehq/crowprims",
+  "expected_visibility": "public",
+  "tag_pattern": "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+  "companion_tags": [],
+  "notes_path_template": "docs/releases/{tag}.md",
+  "platforms_file": "config/release/binary-platforms.txt",
+  "base_assets": [
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
+    "sbom-{version}.cdx.json",
+    "crowprims-{version}-src.tar.gz"
+  ],
+  "platform_asset_template": "crowprims-{version}-{platform}.{ext}",
+  "public_material_assets": [
+    "release-notes-{tag}.md",
+    "expected-fingerprints.txt",
+    "expected-fingerprints.ndjson",
+    "crowprims-minisign.pub",
+    "crowprims-release-signing-key.asc"
+  ],
+  "checksum_manifests": [
+    "SHA256SUMS",
+    "SHA512SUMS"
+  ],
+  "manifest_signature_extensions": [
+    "minisig",
+    "asc"
+  ]
+}

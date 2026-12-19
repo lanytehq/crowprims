@@ -13,7 +13,7 @@ git -C "$fixture" config user.email fixture@example.invalid
 mkdir -p "$fixture/scripts" "$fixture/keys" "$fixture/docs/security" "$fixture/docs/releases" "$scratch/assets"
 cp "$root/scripts/"{release-common.sh,release-stage-public.sh,verify-staged-public.sh,release-gh.sh} "$fixture/scripts/"
 mkdir -p "$fixture/config/release"
-cp "$root/config/release/binary-platforms.txt" "$fixture/config/release/"
+cp "$root/config/release/binary-platforms.txt" "$root/config/release/release-definition.json" "$fixture/config/release/"
 for ext in txt ndjson; do
     printf 'public %s\n' "$ext" >"$fixture/keys/expected-fingerprints.$ext"
     cp "$fixture/keys/expected-fingerprints.$ext" "$scratch/assets/"

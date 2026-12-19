@@ -3,7 +3,10 @@
 Official crowprims releases use GPG-signed annotated Git tags and
 `SHA256SUMS` and `SHA512SUMS` manifests that each carry a minisign signature
 and an OpenPGP signature by the committed signing subkey. These are separate
-signatures, and all are required.
+signatures, and all are required. Manifest minisign signatures are currently in
+the **`Ed25519-only`** state (`PDR-0008 §2.9`); dual SLH-DSA `.minisig2`
+signatures will be added once the post-quantum toolchain and org key rollout
+completes.
 
 Establish the expected GPG primary key, the exact signing subkey, and the
 minisign public-blob fingerprint through an independently trusted maintainer
@@ -23,6 +26,7 @@ signature is not independent authentication.
 | `config/release/decernor-ci-sha256.txt` | Digest and filename of the checker archive the tag workflow and CI download |
 | `config/yamlprims-cli.txt` | The `yamlprims` CLI the workflow checkers read YAML with: the SHA-256 of the binary for each platform (the trust anchor; `CROWPRIMS_YAMLPRIMS_BIN` only says where to read it, and only a private copy with a committed digest runs), the minimum version, and the archive digests CI downloads |
 | `config/release/release-workflow.sha256` | Digests of every reviewed workflow and local action (workflows must be read-only) |
+| `config/release/release-definition.json` | Machine-readable release asset declaration, public material map, checksum/signature inventory, and required `public` repository visibility |
 | `config/release/binary-platforms.txt` | The command-line archive matrix; release staging and the tag workflow's build matrix must both equal it |
 | `config/release/git-dependencies.txt` | The only git dependencies the release source may use, each with its repository, tag and locked commit |
 
@@ -68,16 +72,23 @@ change to a trust file.
 ## Publication
 
 The maintainer creates the draft locally from the tag workflow's artifacts,
-signs both manifests and uploads them. Before publishing, the release tooling
-writes a pre-publication record (the tag object and commit, the declaration
-revision, and every asset's size and SHA-256) and compares the remote draft's
-bytes with it. After publishing, it reads the release back and requires that
-the release is not a draft, reports itself immutable, names the same tag and
-commit, holds exactly the recorded bytes with valid manifests and signatures,
-and that `gh release verify` and `gh release verify-asset` pass for the
-repository and tag. Each failure has its own outcome; only a fully verified
-release is complete. GitHub's release attestation supplements the OpenPGP and
-minisign chains; it does not replace them.
+signs both manifests and uploads them without clobbering already-attached draft
+bytes. Before publishing, the release tooling verifies that the GitHub
+repository is public (required on GitHub Free/Pro/Team plans for Sigstore
+release attestations), writes an external pre-publication record outside the
+checkout (`CROWPRIMS_RELEASE_RECORD_FILE` or
+`$CROWPRIMS_RELEASE_EVIDENCE_ROOT/<tag>/release.record`, recording the tag
+object and commit, the declaration digests, the normalized release notes
+SHA-256, the `prerelease`/`latest` intent, and every asset's size and SHA-256),
+and compares the remote draft's bytes and metadata with it. After publishing,
+it reads the release back and requires that the release is not a draft, reports
+itself immutable, names the same tag and commit, matches the recorded
+`prerelease`, `latest` and `notes_sha256` fields, holds exactly the recorded
+bytes with valid manifests and signatures, and that `gh release verify` and
+`gh release verify-asset` pass for the repository and tag. Each failure has its
+own outcome; only a fully verified release is complete. GitHub's release
+attestation supplements the OpenPGP and minisign chains; it does not replace
+them.
 
 The pre-publication record is installed atomically and never replaced, and
 draft creation, upload and publication for one tag are serialized by a local

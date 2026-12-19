@@ -57,7 +57,13 @@ if [[ ! -f "$CARGO_TOML" ]]; then
 	exit 1
 fi
 
-VERSION_FROM_CARGO=$(grep -A 20 '^\[workspace\.package\]' "$CARGO_TOML" | grep '^version' | head -1 | sed 's/.*"\(.*\)".*/\1/')
+VERSION_FROM_CARGO=$(
+	python3 -I -B - "$CARGO_TOML" <<'PY'
+import pathlib, sys, tomllib
+data = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())
+print(data.get("workspace", {}).get("package", {}).get("version", ""))
+PY
+)
 
 if [[ -z "$VERSION_FROM_CARGO" ]]; then
 	error "Could not extract version from Cargo.toml [workspace.package]"
@@ -100,64 +106,71 @@ else
 	exit 1
 fi
 
-info "Checking crate Cargo.toml files..."
+info "Checking workspace member Cargo.toml files and internal path-dependency versions..."
 
-FAILED_CRATES=()
+if ! python3 -I -B - "$PROJECT_ROOT" "$VERSION_FROM_FILE" <<'PY'; then
+import pathlib, sys, tomllib
 
-for crate_dir in "$PROJECT_ROOT"/crates/*; do
-	if [[ ! -d "$crate_dir" ]]; then
-		continue
-	fi
+root = pathlib.Path(sys.argv[1])
+expected_version = sys.argv[2]
+root_data = tomllib.loads((root / "Cargo.toml").read_text())
 
-	crate_name=$(basename "$crate_dir")
-	crate_toml="$crate_dir/Cargo.toml"
+members_file = root / "config" / "release" / "workspace-members.txt"
+declared_members = [
+    line.strip()
+    for line in members_file.read_text().splitlines()
+    if line.strip() and not line.strip().startswith("#")
+]
 
-	if [[ ! -f "$crate_toml" ]]; then
-		warn "Cargo.toml not found for crate: $crate_name"
-		continue
-	fi
+crate_dirs = sorted(p for p in (root / "crates").iterdir() if p.is_dir() and (p / "Cargo.toml").is_file())
+seen_names = set()
+failed_crates = []
+for crate_dir in crate_dirs:
+    crate_toml = crate_dir / "Cargo.toml"
+    data = tomllib.loads(crate_toml.read_text())
+    pkg = data.get("package", {})
+    name = pkg.get("name", crate_dir.name)
+    seen_names.add(name)
+    ver_field = pkg.get("version")
+    if isinstance(ver_field, dict) and ver_field.get("workspace") is True:
+        print(f"\033[0;32m[OK]\033[0m   {name}: using workspace version")
+    else:
+        print(f"\033[0;31m[ERROR]\033[0m   {name}: must set version.workspace = true (got {ver_field!r})", file=sys.stderr)
+        failed_crates.append(name)
 
-	if grep -A 10 '^\[package\]' "$crate_toml" | grep -q '^version\.workspace\s*=\s*true'; then
-		ok "  $crate_name: using workspace version"
-	else
-		if grep -A 10 '^\[package\]' "$crate_toml" | grep -q '^version\s*='; then
-			error "  $crate_name: uses hardcoded version instead of workspace"
-			FAILED_CRATES+=("$crate_name")
-		else
-			warn "  $crate_name: no version field found"
-		fi
-	fi
-done
+missing_members = [m for m in declared_members if m not in seen_names]
+if missing_members:
+    print(f"\033[0;31m[ERROR]\033[0m Missing Cargo.toml for declared workspace member(s): {', '.join(missing_members)}", file=sys.stderr)
+    sys.exit(1)
 
-if [[ ${#FAILED_CRATES[@]} -gt 0 ]]; then
-	error ""
-	error "The following crates have hardcoded versions instead of version.workspace = true:"
-	for crate in ${FAILED_CRATES[@]+"${FAILED_CRATES[@]}"}; do
-		error "  - $crate"
-	done
-	error ""
-	error "Update their Cargo.toml to use: version.workspace = true"
+if failed_crates:
+    print("\033[0;31m[ERROR]\033[0m Update all workspace member Cargo.toml files to use: version.workspace = true", file=sys.stderr)
+    sys.exit(1)
+
+print("\033[0;32m[OK]\033[0m All crates use workspace version")
+
+ws_deps = root_data.get("workspace", {}).get("dependencies", {})
+dep_mismatch = False
+for dep_name, spec in sorted(ws_deps.items()):
+    if not isinstance(spec, dict) or "path" not in spec:
+        continue
+    dep_ver = spec.get("version")
+    if dep_ver != expected_version:
+        print(
+            f"\033[0;31m[ERROR]\033[0m workspace dependency {dep_name} (path={spec['path']!r}) "
+            f"version {dep_ver!r} does not match VERSION {expected_version}",
+            file=sys.stderr,
+        )
+        dep_mismatch = True
+
+if dep_mismatch:
+    print("\033[0;31m[ERROR]\033[0m Run 'make version-sync' to sync internal path-dependency versions", file=sys.stderr)
+    sys.exit(1)
+
+print("\033[0;32m[OK]\033[0m Workspace path-dependency versions match")
+PY
 	exit 1
 fi
-
-ok "All crates use workspace version"
-
-DEP_MISMATCH=0
-while IFS= read -r line; do
-	dep_ver=$(echo "$line" | sed 's/.*version = "\([^"]*\)".*/\1/')
-	if [[ "$dep_ver" != "$VERSION_FROM_FILE" ]]; then
-		error "workspace dependency version $dep_ver does not match VERSION $VERSION_FROM_FILE"
-		error "  $line"
-		DEP_MISMATCH=1
-	fi
-done < <(grep -E '^crowprims-(sessions|testkit) = \{ version = "' "$CARGO_TOML" || true)
-
-if [[ "$DEP_MISMATCH" -ne 0 ]]; then
-	error "Run 'make version-sync' to sync path-dependency versions"
-	exit 1
-fi
-
-ok "Workspace path-dependency versions match"
 
 echo ""
 ok "Version consistency check passed"

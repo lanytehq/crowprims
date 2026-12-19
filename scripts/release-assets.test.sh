@@ -23,6 +23,7 @@ for bad in 'linux-amd64 x86_64-unknown-linux-gnu zip' 'windows-amd64 x86_64-pc-w
     'linux-amd64 x86_64-unknown-linux-gnu tar.gz extra' 'linux-amd64 ../x tar.gz' '# only a comment'; do
     mkdir -p "$scratch/declared/scripts" "$scratch/declared/config/release"
     cp "$root/scripts/release-common.sh" "$root/scripts/release-gh.sh" "$scratch/declared/scripts/"
+    cp "$root/config/release/release-definition.json" "$scratch/declared/config/release/"
     printf '%s\n' "$bad" >"$scratch/declared/config/release/binary-platforms.txt"
     if bash -c 'source "$1/scripts/release-common.sh"; release_base_assets' _ "$scratch/declared" >"$scratch/output" 2>&1; then
         echo "error: a malformed platform line was accepted: $bad" >&2
@@ -30,6 +31,14 @@ for bad in 'linux-amd64 x86_64-unknown-linux-gnu zip' 'windows-amd64 x86_64-pc-w
     fi
     grep -q 'binary-platforms.txt' "$scratch/output" || { cat "$scratch/output" >&2; exit 1; }
 done
+# A malformed release-definition.json fails closed too.
+cp "$root/config/release/binary-platforms.txt" "$scratch/declared/config/release/"
+printf '{"schema_version": 99}\n' >"$scratch/declared/config/release/release-definition.json"
+if bash -c 'source "$1/scripts/release-common.sh"; release_base_assets' _ "$scratch/declared" >"$scratch/output" 2>&1; then
+    echo 'error: malformed release-definition.json was accepted' >&2
+    exit 1
+fi
+grep -q 'release-definition.json' "$scratch/output" || { cat "$scratch/output" >&2; exit 1; }
 [[ -f "$platforms" ]]
 directory="$scratch/assets"
 mkdir "$directory"

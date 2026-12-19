@@ -19,3 +19,7 @@ for tag in ${tags[@]+"${tags[@]}"}; do
 done
 git push --atomic origin ${refs[@]+"${refs[@]}"}
 "$tag_root/scripts/release-verify-remote-tag.sh"
+primary_tag="${CROWPRIMS_RELEASE_TAG:-${tags[0]}}"
+tag_object="$(git rev-parse --verify --quiet "refs/tags/$primary_tag")"
+tag_commit="$(git rev-parse --verify --quiet "refs/tags/$primary_tag^{commit}")"
+echo "next: CROWPRIMS_EXPECTED_TAG_OBJECT=$tag_object CROWPRIMS_EXPECTED_COMMIT=$tag_commit make release-record-anchor"

@@ -38,7 +38,12 @@ if [[ -n "$run" ]]; then
     [[ "$run" =~ ^[1-9][0-9]*$ ]] || die 'invalid selected run'
     jq -e --argjson run "$run" 'index($run) != null' <<<"$runs" >/dev/null || die 'selected run is not successful for this tag and commit'
 else
-    [[ "$(jq length <<<"$runs")" == 1 ]] || die 'select an exact successful run with CROWPRIMS_RELEASE_RUN_ID'
+    run_count="$(jq length <<<"$runs")"
+    if [[ "$run_count" == 0 ]]; then
+        die "no successful release.yml push run found for $tag at $commit"
+    elif [[ "$run_count" != 1 ]]; then
+        die "multiple successful release.yml push runs found ($run_count); select one with CROWPRIMS_RELEASE_RUN_ID"
+    fi
     run="$(jq -r '.[0]' <<<"$runs")"
 fi
 release_gh api "repos/$CROWPRIMS_REPOSITORY/actions/runs/$run" >"$scratch/run.json"

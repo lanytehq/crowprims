@@ -15,7 +15,8 @@ fail() {
 # reset prints one unset line covering the per-release set, nothing else.
 reset_line="$("$root/scripts/release-env.sh" reset)"
 for name in CROWPRIMS_RELEASE_TAG CROWPRIMS_RELEASE_COMMIT CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT \
-	CROWPRIMS_RELEASE_ANCHOR_FILE CROWPRIMS_RELEASE_RUN_ID CROWPRIMS_RELEASE_RUN_ATTEMPT; do
+	CROWPRIMS_RELEASE_ANCHOR_FILE CROWPRIMS_RELEASE_RECORD_FILE CROWPRIMS_RELEASE_RUN_ID CROWPRIMS_RELEASE_RUN_ATTEMPT \
+	CROWPRIMS_RELEASE_LATEST CROWPRIMS_RELEASE_PRERELEASE; do
 	grep -qw "$name" <<<"$reset_line" || fail "reset does not unset $name"
 done
 [[ "$reset_line" == unset\ * && "$(wc -l <<<"$reset_line" | tr -d ' ')" == 1 ]] || fail "reset is not a single unset line"
@@ -23,8 +24,9 @@ grep -Eq 'GPG|MINISIGN|TAGGER|DECERNOR|YAMLPRIMS_BIN|TOKEN' <<<"$reset_line" && 
 "$root/scripts/release-env.sh" bogus >/dev/null 2>&1 && fail 'unknown mode accepted'
 
 repo="$scratch/repo"
-mkdir -p "$repo/scripts"
+mkdir -p "$repo/scripts" "$repo/config/release"
 cp "$root/scripts/release-env.sh" "$root/scripts/release-gh.sh" "$root/scripts/release-common.sh" "$repo/scripts/"
+cp "$root/config/release/release-definition.json" "$root/config/release/binary-platforms.txt" "$repo/config/release/"
 printf '1.2.3\n' >"$repo/VERSION"
 git -C "$repo" init -q -b main
 git -C "$repo" -c user.name=t -c user.email=t@example.invalid add -A
@@ -59,7 +61,8 @@ refused() {
 	grep -qF -- "$pattern" "$scratch/out" || { cat "$scratch/out" >&2; fail "refusal did not mention: $pattern"; }
 }
 clean=(-u CROWPRIMS_RELEASE_COMMIT -u CROWPRIMS_EXPECTED_TAG_OBJECT -u CROWPRIMS_EXPECTED_COMMIT -u CROWPRIMS_RELEASE_ANCHOR_FILE
-	-u CROWPRIMS_RELEASE_RUN_ID -u CROWPRIMS_RELEASE_RUN_ATTEMPT)
+	-u CROWPRIMS_RELEASE_RECORD_FILE -u CROWPRIMS_RELEASE_RUN_ID -u CROWPRIMS_RELEASE_RUN_ATTEMPT
+	-u CROWPRIMS_RELEASE_LATEST -u CROWPRIMS_RELEASE_PRERELEASE)
 
 # The tag itself.
 refused "is not a canonical vX.Y.Z tag" ${clean[@]+"${clean[@]}"} -u CROWPRIMS_RELEASE_TAG
@@ -153,6 +156,43 @@ refused "CROWPRIMS_RELEASE_RUN_ID=200 is a run for 'v1.2.2', not v1.2.3" ${clean
 refused "could not be looked up on GitHub (offline, or not a crowprims run)" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=300
 refused "is not a workflow run id" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=abc
 refused "CROWPRIMS_RELEASE_RUN_ATTEMPT is set without CROWPRIMS_RELEASE_RUN_ID" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ATTEMPT=1
+
+# Release intent booleans and pre-publication record path hygiene.
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=true CROWPRIMS_RELEASE_PRERELEASE=false
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=false CROWPRIMS_RELEASE_PRERELEASE=false
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=false CROWPRIMS_RELEASE_PRERELEASE=true
+refused "CROWPRIMS_RELEASE_LATEST='1' must be true or false" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=1
+refused "CROWPRIMS_RELEASE_LATEST='' must be true or false" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=
+refused "CROWPRIMS_RELEASE_PRERELEASE='yes' must be true or false" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_PRERELEASE=yes
+refused "CROWPRIMS_RELEASE_PRERELEASE='' must be true or false" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_PRERELEASE=
+refused "a prerelease cannot be marked latest" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=true CROWPRIMS_RELEASE_PRERELEASE=true
+
+# Raw unresolved macOS /tmp or /var/folders mktemp paths work, while symlinked
+# immediate parents or symlinks routing into the repository are refused.
+raw_rec_dir="$(mktemp -d)"
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$raw_rec_dir/absent.record"
+ln -s "$raw_rec_dir" "$scratch/parent-link"
+refused "parent is not a real directory" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/parent-link/absent.record"
+mkdir -p "$repo/inside-dir"
+ln -s "$repo/inside-dir" "$scratch/into-repo-link"
+refused "parent is not a real directory" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/into-repo-link/absent.record"
+rm -rf "$raw_rec_dir" "$repo/inside-dir" "$scratch/parent-link" "$scratch/into-repo-link"
+
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/absent.record"
+refused "is not an absolute path" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE=rel.record
+refused "must live outside the checkout" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$repo/inside.record"
+printf 'tag=v1.2.3\nobject=%s\ncommit=%s\nsignatures=verified\nasset=%064d 10 NOTICE\n' "$object" "$head" 0 >"$scratch/good.record"
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/good.record"
+ln -s "$scratch/good.record" "$scratch/link.record"
+refused "exists but is not a regular file" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/link.record"
+mkdir "$scratch/dir.record"
+refused "exists but is not a regular file" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/dir.record"
+printf 'tag=v1.2.2\nobject=%s\ncommit=%s\nsignatures=verified\nasset=%064d 10 NOTICE\n' "$object" "$head" 0 >"$scratch/old.record"
+refused "records v1.2.2, not v1.2.3" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/old.record"
+printf 'tag=v1.2.3\nobject=%s\ncommit=%s\nsignatures=verified\nasset=%064d 10 NOTICE\n' "$object" "$first" 0 >"$scratch/moved.record"
+refused "records commit $first, but local tag v1.2.3 is $head" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/moved.record"
+printf 'tag=v1.2.3\n' >"$scratch/malformed.record"
+refused "is malformed" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RECORD_FILE="$scratch/malformed.record"
 
 # Every problem is reported, not only the first.
 refused "3 problem(s) for v1.2.3" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_COMMIT="$first" \

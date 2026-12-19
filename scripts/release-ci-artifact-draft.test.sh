@@ -10,7 +10,7 @@ fixture="$scratch/repo"
 git init -q "$fixture"
 mkdir -p "$fixture/scripts" "$fixture/config/release" "$scratch/bin"
 cp "$root/scripts/"{release-common.sh,release-fetch-ci-artifacts.sh,release-create-draft.sh,release-publish.sh,validate-release-assets.sh,verify-checksums.sh,release-gh.sh} "$fixture/scripts/"
-cp "$root/config/release/binary-platforms.txt" "$fixture/config/release/"
+cp "$root/config/release/binary-platforms.txt" "$root/config/release/release-definition.json" "$fixture/config/release/"
 cat >"$fixture/scripts/release-verify-published-tag.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -40,7 +40,13 @@ out() {
 }
 case "$1 $2" in
  'run list')
-  [[ "${MULTIPLE:-0}" == 0 ]] && echo '[7]' || echo '[7,8]' ;;
+  if [[ "${ZERO_RUNS:-0}" == 1 ]]; then
+   echo '[]'
+  elif [[ "${MULTIPLE:-0}" == 0 ]]; then
+   echo '[7]'
+  else
+   echo '[7,8]'
+  fi ;;
  'api repos/lanytehq/crowprims/actions/runs/7')
   if [[ "$*" == *'--jq'* ]]; then
    [[ "${ATTEMPT_MOVED:-0}" == 0 ]] && echo 2 || echo 3
@@ -87,10 +93,10 @@ case "$1 $2" in
   [[ "${API_UNKNOWN:-0}" == 0 ]] && echo 'gh: Not Found (HTTP 404)' >&2 || echo 'gh: Forbidden (HTTP 403)' >&2
   exit 1 ;;
  'api repos/lanytehq/crowprims')
-  # Like GitHub: this identity's permissions on the repository.
+  # Like GitHub: this identity's permissions and public visibility on the repository.
   [[ "${API_UNKNOWN:-0}" == 0 ]] || { echo 'gh: Forbidden (HTTP 403)' >&2; exit 1; }
   [[ "${NO_PUSH:-0}" == 0 ]] && push=true || push=false
-  out "{\"permissions\":{\"push\":$push}}" "$@" ;;
+  out "{\"private\":false,\"visibility\":\"public\",\"permissions\":{\"push\":$push}}" "$@" ;;
  'api --paginate')
   # Like GitHub: the release list carries drafts only for an identity with push
   # access. LIST_FAILS: the first page is printed, a later page fails.
@@ -145,9 +151,15 @@ cp "$scratch/platforms" "$fixture/config/release/binary-platforms.txt"
 fail env bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 grep -q 'release declaration config/release/binary-platforms.txt differs from the tagged commit' "$scratch/output"
 git -C "$fixture" checkout -q -- config/release/binary-platforms.txt
-printf '\n' >>"$fixture/scripts/release-common.sh"
+# A working-tree edit to config/release/release-definition.json is refused...
+jq '.notes_path_template = "docs/releases/other-{tag}.md"' "$fixture/config/release/release-definition.json" >"$scratch/defn.json"
+cp "$scratch/defn.json" "$fixture/config/release/release-definition.json"
 fail env bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
-grep -q 'release declaration scripts/release-common.sh differs from the tagged commit' "$scratch/output"
+grep -q 'release declaration config/release/release-definition.json differs from the tagged commit' "$scratch/output"
+git -C "$fixture" checkout -q -- config/release/release-definition.json
+# ...while a ceremony script fix on main (outside the data declaration) is accepted (PDR-0010 Rule 6).
+printf '\n# local ceremony script fix\n' >>"$fixture/scripts/release-common.sh"
+fetch >/dev/null
 git -C "$fixture" checkout -q -- scripts/release-common.sh
 fail env BAD_OBJECT=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 fail env ATTEMPT_MOVED=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
@@ -157,7 +169,10 @@ for missing in sbom NOTICE; do
 	fail env MISSING_ARTIFACT="$missing" bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 done
 fail env EXTRA=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+fail env ZERO_RUNS=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+grep -q 'no successful release.yml push run found' "$scratch/output"
 fail env MULTIPLE=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+grep -q 'multiple successful release.yml push runs found' "$scratch/output"
 fail env -u CROWPRIMS_RELEASE_ANCHOR_FILE bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 grep -q 'ceremony anchor' "$scratch/output"
 sed 's/^object=.*/object=5555555555555555555555555555555555555555/' "$scratch/ceremony.anchor" >"$scratch/other.anchor"

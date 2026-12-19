@@ -11,19 +11,23 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"
 export PYTHONDONTWRITEBYTECODE=1
 cd "$root"
 # The suites use synthetic fixtures only, so the operator's release
-# environment (signing identity, tag, commit, anchor, message directory) must
-# not reach them. Keep only the two tool paths documented above.
-for name in $(compgen -e -X '!CROWPRIMS_*'); do
+# environment (signing identity, tag, commit, anchor, message directory,
+# limensafe catalog) must not reach them. Keep only the explicit tool binary
+# overrides documented above.
+for name in $(compgen -e -X '!CROWPRIMS_*') $(compgen -e -X '!LIMENSAFE_*'); do
 	case "$name" in
-	CROWPRIMS_YAMLPRIMS_BIN | CROWPRIMS_DECERNOR_BIN) ;;
+	CROWPRIMS_YAMLPRIMS_BIN | CROWPRIMS_DECERNOR_BIN | CROWPRIMS_LIMENSAFE_BIN | CROWPRIMS_LICVET_BIN) ;;
 	*) unset "$name" ;;
 	esac
 done
-leaked="$(compgen -e -X '!CROWPRIMS_*' | grep -Evx 'CROWPRIMS_(YAMLPRIMS|DECERNOR)_BIN' || true)"
+leaked="$( { compgen -e -X '!CROWPRIMS_*' || true; compgen -e -X '!LIMENSAFE_*' || true; } | grep -Evx 'CROWPRIMS_(YAMLPRIMS|DECERNOR|LIMENSAFE|LICVET)_BIN' || true)"
 [[ -z "$leaked" ]] || {
 	echo "error: release environment still set for the tooling suites: $leaked" >&2
 	exit 1
 }
+suite_tmp="$(mktemp -d "${TMPDIR:-/tmp}/crowprims-tooling-suites.XXXXXX")"
+trap 'rm -rf "$suite_tmp"' EXIT
+export TMPDIR="$suite_tmp"
 # Every *.test.sh in scripts/ runs, and the set must equal
 # config/release/tooling-suites.txt: adding or deleting a suite is a reviewed
 # change to that list.

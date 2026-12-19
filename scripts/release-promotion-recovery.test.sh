@@ -12,7 +12,7 @@ git -C "$fixture" config user.name fixture
 git -C "$fixture" config user.email fixture@example.invalid
 mkdir -p "$fixture/scripts" "$fixture/config/release" "$scratch/local" "$scratch/remote" "$scratch/state" "$scratch/bin"
 cp "$root/scripts/"{release-common.sh,release-publish.sh,release-verify-publication.sh,upload-release-assets.sh,validate-release-assets.sh,verify-checksums.sh,release-gh.sh} "$fixture/scripts/"
-cp "$root/config/release/binary-platforms.txt" "$fixture/config/release/"
+cp "$root/config/release/binary-platforms.txt" "$root/config/release/release-definition.json" "$fixture/config/release/"
 for helper in verify-staged-public verify-signatures; do printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/$helper.sh"; done
 cat >"$fixture/scripts/release-verify-published-tag.sh" <<'SH'
 #!/usr/bin/env bash
@@ -67,11 +67,16 @@ for name in crowprims-1.2.3-linux-amd64.tar.gz SHA256SUMS SHA256SUMS.minisig; do
     fail ./scripts/release-publish.sh "$scratch/local"
     cp "$scratch/local/$name" "$scratch/remote/$name"
 done
-# Known draft subsets and complete signed drafts may be safely restored.
+# Known draft subsets and complete signed drafts may be safely resumed without
+# clobbering attached bytes; divergent attached bytes are refused.
+rm -f "$scratch/local.record"
 rm "$scratch/remote/SHA256SUMS.minisig" "$scratch/remote/SHA512SUMS.minisig"
 ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
 rm "$scratch/remote/SHA512SUMS.minisig"
 printf poison >"$scratch/remote/SHA256SUMS.minisig"
+fail ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local"
+grep -q 'attached draft asset SHA256SUMS.minisig differs from verified local staged bytes; refusing to clobber' "$scratch/output"
+cp "$scratch/local/SHA256SUMS.minisig" "$scratch/remote/SHA256SUMS.minisig"
 ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
 ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
 ./scripts/release-publish.sh "$scratch/local" >/dev/null

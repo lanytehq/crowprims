@@ -2,6 +2,7 @@ content-check
 doctor
 host-path-check
 jq-portability
+license-check
 release-anchors
 release-assets
 release-ci-artifact-draft

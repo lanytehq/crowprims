@@ -73,12 +73,12 @@ def contained(value):
             and not re.match(r"[A-Za-z]:", value))
 
 
-PATH_KEYS = ("readme", "license-file", "include", "exclude", "build")
+PATH_KEYS = ("readme", "license-file", "license_file", "include", "exclude", "build")
 
 
 def check_paths(path, table, label):
-    """readme/license-file/include/exclude are relative paths that stay put;
-    build is refused outright; none of them may be inherited."""
+    """readme/license-file/license_file/include/exclude are relative paths that
+    stay put; build is refused outright; none of them may be inherited."""
     for key in PATH_KEYS:
         if key not in table:
             continue
@@ -88,7 +88,7 @@ def check_paths(path, table, label):
         if key == "build":
             if value is not False:
                 raise ValueError(f"{path}: a build script is not allowed in the release source")
-        elif key in ("readme", "license-file"):
+        elif key in ("readme", "license-file", "license_file"):
             if not isinstance(value, (str, bool)) or (isinstance(value, str) and not contained(value)):
                 raise ValueError(f"{path}: {label}.{key} must stay inside the crate")
         else:
@@ -204,11 +204,14 @@ def check_dependencies(path, data, manifests, allowed):
                         parts.pop()
                     elif part != ".":
                         parts.append(part)
-                if "/".join(parts) not in manifests:
-                    raise ValueError(f"{path}: {label}.{name} path must name a crate in the tree")
+                resolved = "/".join(parts)
+                if resolved not in manifests or not resolved.startswith("crates/"):
+                    raise ValueError(f"{path}: {label}.{name} path must name a crate under crates/ in the tree")
 
 
 def check_manifest(path, data):
+    if path != "Cargo.toml" and "workspace" in data:
+        raise ValueError(f"{path}: nested [workspace] declarations are not allowed")
     if "project" in data:
         # [project] is Cargo's legacy alias for [package]; checks read
         # [package], so the alias is refused rather than half-checked.
@@ -276,10 +279,33 @@ def check(repo, commit):
     members = parsed.get("Cargo.toml", {}).get("workspace", {}).get("members", [])
     if sorted(members) != sorted(f"crates/{crate}" for crate in plan):
         raise ValueError("workspace members differ from config/release/workspace-members.txt")
+    ws_publish = parsed.get("Cargo.toml", {}).get("workspace", {}).get("package", {}).get("publish")
+    if ws_publish is not None and ws_publish is not False:
+        raise ValueError("Cargo.toml: workspace.package.publish must be false (git-tag distribution only)")
+    member_manifests = {f"crates/{crate}/Cargo.toml" for crate in plan}
     for crate in plan:
         path = f"crates/{crate}/Cargo.toml"
-        if parsed.get(path, {}).get("package", {}).get("name") != crate:
+        pkg = parsed.get(path, {}).get("package", {})
+        if pkg.get("name") != crate:
             raise ValueError(f"workspace crate {crate} must be at {path}")
+    for path, data in sorted(parsed.items()):
+        if path != "Cargo.toml" and "workspace" in data:
+            raise ValueError(f"{path}: nested [workspace] declarations are not allowed")
+        if "package" not in data:
+            continue
+        pkg = data.get("package", {})
+        if not isinstance(pkg, dict):
+            raise ValueError(f"{path}: [package] must be a table")
+        pub = pkg.get("publish")
+        in_root_workspace = path == "Cargo.toml" or path in member_manifests
+        inherited_false = (
+            in_root_workspace
+            and isinstance(pub, dict)
+            and pub.get("workspace") is True
+            and ws_publish is False
+        )
+        if pub is not False and not inherited_false:
+            raise ValueError(f"{path}: package.publish must be false (directly or via workspace.package.publish = false)")
 
 
 def check_worktree(repo, commit, tree):

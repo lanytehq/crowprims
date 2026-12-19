@@ -180,5 +180,60 @@ else
 	echo '[skip] branch name: detached HEAD'
 fi
 
+if [[ "${CROWPRIMS_SURFACE_SCOPE:-pr}" == release ]]; then
+	audit_args=(audit-publish "$root" --catalog "$catalog" --mode release --max-file-size 4294967296)
+	if [[ "${CROWPRIMS_SURFACE_AUDIT_LOCAL_REFS:-0}" == 1 ]] || ! git remote get-url origin >/dev/null 2>&1; then
+		audit_args+=(--local-refs)
+	else
+		audit_args+=(--remote origin)
+	fi
+	audit_rc=0
+	rm -f "$work/audit.json"
+	"$bin" ${audit_args[@]+"${audit_args[@]}"} >"$work/audit.json" 2>"$work/audit.err" || audit_rc=$?
+	[[ "$audit_rc" -le 1 ]] || {
+		grep -v '^catalog warning: ' "$work/audit.err" | head -3 >&3 || true
+		die "audit-publish: limensafe exited $audit_rc"
+	}
+	audit_status=0
+	"${PYTHON:-python3}" -I - "$work/audit.json" "$catalog_id" "$audit_rc" <<'PY' || audit_status=$?
+import json, os, sys
+path, catalog_id, rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def fail(message):
+    os.write(3, (message + "\n").encode())
+    sys.exit(1)
+try:
+    d = json.load(open(path))
+    loaded = {c["catalog_id"]: c["load_status"] for c in d["catalogs_loaded"]}
+    summary = d["summary"]
+    surface = d["surface"]
+    publish_safe = summary["publish_safe"]
+    total = summary["findings_total"]
+    leaks = summary.get("leak_vector_refs") or []
+    refs_total = surface["refs_total"]
+    refs_scanned = surface["refs_scanned"]
+except (OSError, ValueError, KeyError, TypeError):
+    fail("error: audit-publish: limensafe report is missing or invalid")
+if loaded.get(catalog_id) != "ok":
+    fail(f"error: audit-publish: catalog {catalog_id} did not load")
+if refs_total < 1 or refs_scanned != refs_total:
+    fail(f"error: audit-publish: scanned {refs_scanned}/{refs_total} refs")
+unsafe = (not publish_safe) or (total > 0) or bool(leaks)
+if unsafe != (rc == 1):
+    fail(f"error: audit-publish: exit status {rc} disagrees with publish_safe={publish_safe}, findings={total}, leaks={len(leaks)}")
+if unsafe:
+    if leaks:
+        print("  leak-vector refs: " + ", ".join(str(x) for x in leaks), file=sys.stderr)
+    print(f"[block] audit-publish: publish_safe={publish_safe}, findings={total}, leak_vector_refs={len(leaks)}", file=sys.stderr)
+    sys.exit(3)
+PY
+	if [[ "$audit_status" -eq 3 ]]; then
+		failed=1
+	elif [[ "$audit_status" -ne 0 ]]; then
+		exit 1
+	else
+		echo '[ok] audit-publish'
+	fi
+fi
+
 [[ "$failed" -eq 0 ]] || die 'public-surface findings (run limensafe directly for locations)'
-echo "[ok] surface scan: tree, $(wc -w <<<"$commits" | tr -d ' ') commit message(s)$([[ -n "${CROWPRIMS_SURFACE_PR_TEXT:-}" ]] && echo ', pr text')"
+echo "[ok] surface scan: tree, $(wc -w <<<"$commits" | tr -d ' ') commit message(s)$([[ -n "${CROWPRIMS_SURFACE_PR_TEXT:-}" ]] && echo ', pr text')$([[ "${CROWPRIMS_SURFACE_SCOPE:-pr}" == release ]] && echo ', audit-publish')"

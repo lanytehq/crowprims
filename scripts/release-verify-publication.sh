@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Read a published release independently and judge it against the
+# Read a published release independently and judge it against the external
 # pre-publication record written by scripts/release-publish.sh
-# (<dir>.record): the release object, the tag it resolves to, the attached
-# asset set and its downloaded bytes, the manifests and signatures, and the
-# forge release and asset attestations. Safe to re-run: it changes nothing.
+# (release_record_path): the release object, the tag it resolves to, the
+# attached asset set and its downloaded bytes, the manifests and signatures,
+# the release notes and latest/prerelease intent, and the forge release and
+# asset attestations. Safe to re-run: it changes nothing.
 #
 # Outcome (exit status, also printed as "outcome=<name> cause=<cause>"):
 #   0   complete
@@ -18,8 +19,8 @@
 #       do not verify
 #   25  published-verification-failed: the release attestation does not verify
 #   26  published-verification-failed: an asset attestation does not verify
-#   27  published-verification-failed: prerelease or latest differs from the
-#       declared intent (not a prerelease, latest)
+#   27  published-verification-failed: prerelease, latest or release notes
+#       differ from the recorded intent
 #   2   nothing judged: no valid record or tag input
 #
 # Usage: release-verify-publication.sh [dir]   (CROWPRIMS_RELEASE_TAG required)
@@ -30,18 +31,42 @@ cd "$root"
 # shellcheck source=scripts/release-common.sh
 source "$root/scripts/release-common.sh"
 directory="${1:-dist/release}"
-record="$directory.record"
 tag="$(release_tag)" || exit 2
+record="$(release_record_path "$directory")" || exit 2
 
 # On any outcome other than complete, the diagnostics read so far (release
 # object, downloads, command output) are kept in a private evidence directory
-# under the staged directory's parent (dist/evidence/ by default, never
-# uploaded), with the record and the outcome, and its location is printed.
+# beside the external record (never uploaded), with the record and the outcome,
+# and its location is printed. Refuses symlinked record parent or evidence dirs
+# while allowing system ancestor symlinks (e.g., macOS /tmp and /var).
 keep_evidence() {
 	local code="$1" name="$2" cause="$3" evidence_root evidence complete=1
-	evidence_root="$(dirname "$directory")/evidence"
+	evidence_root="$(dirname "$record")/evidence"
+	if ! python3 -I -B - "$evidence_root" <<'PYTHON' 2>/dev/null; then
+import os
+import pathlib
+import stat
+import sys
+
+target = pathlib.Path(sys.argv[1])
+parent = target.parent
+if not os.path.lexists(parent):
+    sys.exit(1)
+st_parent = os.lstat(parent)
+if stat.S_ISLNK(st_parent.st_mode) or not stat.S_ISDIR(st_parent.st_mode):
+    sys.exit(1)
+if os.path.lexists(target):
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        sys.exit(1)
+else:
+    os.mkdir(target, 0o700)
+PYTHON
+		echo "warning: the diagnostics could not be kept under $evidence_root" >&2
+		return 0
+	fi
 	evidence="$evidence_root/$tag-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-	if ! mkdir -p "$evidence_root" 2>/dev/null || ! mkdir -m 700 "$evidence" 2>/dev/null; then
+	if [[ -L "$evidence" ]] || ! mkdir -m 700 "$evidence" 2>/dev/null; then
 		echo "warning: the diagnostics could not be kept under $evidence_root" >&2
 		return 0
 	fi
@@ -72,7 +97,14 @@ failed() { outcome "$1" published-verification-failed "$2"; }
 }
 object="$(release_record_field "$record" object)" || exit 2
 commit="$(release_record_field "$record" commit)" || exit 2
-[[ "$(release_record_field "$record" tag)" == "$tag" && "$object" =~ ^[0-9a-f]{40}$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+notes_sha256="$(release_record_field "$record" notes_sha256 2>/dev/null || true)"
+want_prerelease="$(release_record_field "$record" prerelease 2>/dev/null || echo false)"
+want_latest="$(release_record_field "$record" latest 2>/dev/null || echo true)"
+[[ "$(release_record_field "$record" tag)" == "$tag" && "$object" =~ ^[0-9a-f]{40}$ && "$commit" =~ ^[0-9a-f]{40}$ &&
+	("$want_prerelease" == true || "$want_prerelease" == false) &&
+	("$want_latest" == true || "$want_latest" == false) &&
+	! ("$want_prerelease" == true && "$want_latest" == true) &&
+	(-z "$notes_sha256" || "$notes_sha256" =~ ^[0-9a-f]{64}$) ]] || {
 	echo "error: $record is not a pre-publication record for $tag" >&2
 	exit 2
 }
@@ -135,12 +167,39 @@ while IFS= read -r name; do
 		failed 26 "release $tag asset attestation does not verify: $name"
 done <"$scratch/recorded"
 
-# The declared intent: not a prerelease, and the latest release.
-[[ "$(jq -r '.prerelease' "$scratch/release.json")" == false ]] ||
-	failed 27 "release $tag is marked prerelease"
-latest="$(release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)" ||
-	failed 27 "the latest release could not be read"
-[[ "$latest" == "$tag" ]] || failed 27 "release $tag is not the latest release (latest is $latest)"
+# The recorded intent: prerelease flag, latest release state, and release notes.
+actual_prerelease="$(jq -r '.prerelease' "$scratch/release.json")"
+if [[ "$actual_prerelease" != "$want_prerelease" ]]; then
+	if [[ "$actual_prerelease" == true ]]; then
+		failed 27 "release $tag is marked prerelease"
+	fi
+	failed 27 "release $tag prerelease state ($actual_prerelease) differs from the recorded intent ($want_prerelease)"
+fi
+if [[ "$want_latest" == true ]]; then
+	latest="$(release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null)" ||
+		failed 27 "the latest release could not be read"
+	[[ "$latest" == "$tag" ]] || failed 27 "release $tag is not the latest release (latest is $latest)"
+else
+	if latest="$(release_gh api "repos/$CROWPRIMS_REPOSITORY/releases/latest" --jq .tag_name 2>"$scratch/latest.err")"; then
+		[[ -n "$latest" ]] || failed 27 "the latest release could not be read"
+		[[ "$latest" != "$tag" ]] || failed 27 "release $tag is marked latest contrary to the recorded intent (latest=false)"
+	elif grep -q 'HTTP 404' "$scratch/latest.err"; then
+		: # GitHub returns 404 only when no non-prerelease release exists yet.
+	else
+		failed 27 "the latest release could not be read"
+	fi
+fi
+if [[ -n "$notes_sha256" ]]; then
+	jq -j '.body // ""' "$scratch/release.json" >"$scratch/published-body"
+	actual_notes_sha256="$(python3 -I -B - "$scratch/published-body" <<'PYTHON'
+import hashlib, pathlib, sys
+norm = pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n", b"\n").rstrip(b"\n")
+print(hashlib.sha256(norm).hexdigest())
+PYTHON
+)"
+	[[ "$actual_notes_sha256" == "$notes_sha256" ]] ||
+		failed 27 "release $tag notes differ from the pre-publication record"
+fi
 
 echo "outcome=complete"
 echo "[ok] release $tag is published, immutable and verified against $record"

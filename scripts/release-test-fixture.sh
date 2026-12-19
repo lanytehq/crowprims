@@ -7,6 +7,14 @@
 
 fixture_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture_dir="$(cd "$(mktemp -d)" && pwd -P)"
+# Isolate direct *.test.sh invocations from any sourced operator release env.
+for _fixture_var in $(compgen -e -X '!CROWPRIMS_*'); do
+	case "$_fixture_var" in
+	CROWPRIMS_YAMLPRIMS_BIN | CROWPRIMS_DECERNOR_BIN | CROWPRIMS_LIMENSAFE_BIN | CROWPRIMS_LICVET_BIN) ;;
+	*) unset "$_fixture_var" ;;
+	esac
+done
+unset _fixture_var
 fixture_cleanup() {
 	gpgconf --homedir "$fixture_dir/gpg" --kill all >/dev/null 2>&1 || true
 	gpgconf --homedir "$fixture_dir/gpg-other" --kill all >/dev/null 2>&1 || true
@@ -202,7 +210,8 @@ PY
 import json, os, pathlib, sys
 remote, target, draft, immutable, prerelease = sys.argv[1:]
 notes = pathlib.Path(remote) / "release-notes-v1.2.3.md"
-body = os.environ.get("DRAFT_BODY", notes.read_text() if notes.is_file() else "")
+default_body = os.environ.get("DRAFT_BODY", notes.read_text() if notes.is_file() else "")
+body = os.environ.get("PUBLISHED_BODY", default_body) if draft == "false" else default_body
 release = {"tag_name": "v1.2.3", "target_commitish": target, "draft": draft == "true",
            "prerelease": prerelease == "true", "body": body,
            "assets": [{"name": p.name} for p in sorted(pathlib.Path(remote).iterdir())]}
@@ -211,7 +220,21 @@ if draft == "false" and immutable != "absent":
 print(json.dumps(release))
 PY
 	;;
+'api repos/lanytehq/crowprims')
+	if [[ "${REPO_PRIVATE:-0}" == 1 ]]; then
+		printf '{"private": true, "visibility": "private", "permissions": {"push": true}}\n' | emit
+	else
+		printf '{"private": false, "visibility": "public", "permissions": {"push": true}}\n' | emit
+	fi ;;
 'api repos/lanytehq/crowprims/releases/latest')
+	if [[ "${LATEST_DOWN:-0}" == 1 ]]; then
+		echo 'HTTP 503' >&2
+		exit 1
+	fi
+	if [[ "${LATEST_404:-0}" == 1 ]]; then
+		echo 'gh: Not Found (HTTP 404)' >&2
+		exit 1
+	fi
 	printf '{"tag_name": "%s"}\n' "${LATEST:-v1.2.3}" | emit ;;
 'release verify')
 	[[ "$3" == v1.2.3 && "$4 $5" == '--repo lanytehq/crowprims' && $# == 5 ]] || exit 1
