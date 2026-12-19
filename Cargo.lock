@@ -77,9 +77,9 @@ dependencies = [
 
 [[package]]
 name = "autocfg"
-version = "1.5.2"
+version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "base64"
@@ -157,9 +157,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "0ad534f4357a5264cce5019c989cf66a4f0dc4e0d1b1d15f8aacec0ff7360273"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -228,14 +228,14 @@ dependencies = [
 
 [[package]]
 name = "crowprims"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "crowprims-sessions",
 ]
 
 [[package]]
 name = "crowprims-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "clap",
  "crowprims-sessions",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-controllers"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-sessions"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "crowprims-testkit",
  "glob",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-testkit"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "tempfile",
 ]
@@ -373,9 +373,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.18"
+version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
 
 [[package]]
 name = "fluent-uri"
@@ -1070,9 +1070,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.7"
+version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "sqlite-wasm-rs"

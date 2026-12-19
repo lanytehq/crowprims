@@ -34,14 +34,12 @@ cooling:
       reason: "Organization crates (crate-name match)"
     - pattern: "fulmen-*"
       reason: "Fulmen ecosystem crates (crate-name match)"
-    - pattern: "rsfulmen"
-      reason: "Fulmen ecosystem crate (crate-name match)"
-    - pattern: "sysprims-core"
-      reason: "Foundation crate (crate-name match)"
-    - pattern: "sysprims-proc"
-      reason: "Foundation crate (crate-name match)"
-    - pattern: "sysprims-signal"
-      reason: "Foundation crate (crate-name match)"
+    - pattern: "sysprims-*"
+      reason: "Foundation crates (crate-name match)"
+    - pattern: "canonprims-*"
+      reason: "Foundation crates (crate-name match)"
+    - pattern: "crowprims*"
+      reason: "Workspace crates (crate-name match)"
 policy_engine:
   type: embedded
 languages:
@@ -50,5 +48,6 @@ languages:
       - Cargo.toml
       - crates/crowprims/Cargo.toml
       - crates/crowprims-sessions/Cargo.toml
+      - crates/crowprims-controllers/Cargo.toml
       - crates/crowprims-cli/Cargo.toml
       - crates/crowprims-testkit/Cargo.toml
