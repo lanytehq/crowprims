@@ -12,6 +12,72 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+### Added
+
+- `Harness::Agy` (`"agy"`) and `AgyDriver` (`agy-sqlite-v1`): content-free
+  session discovery, exact-marker search, and budgeted recovery census over
+  `.gemini/antigravity-cli/conversation_summaries.db` and per-conversation
+  `conversations/<id>.db` stores, with top-level trajectory filtering, open
+  `presence/<id>.lock` file-descriptor PID binding, and `--conversation`
+  `argv` fallback.
+- `GrokSqliteDriver` (`grok-sqlite-v1`, priority `200`): content-free session
+  discovery, exact-marker search, and budgeted recovery census for Grok 2.x
+  SQLite stores (`.grok/agent-host/data.sqlite` and
+  `sessions/<id>/session.sqlite`) with live writer-lease PID cross-checking
+  and coexistence alongside `grok-session-directory-v1`.
+- `ObservedProcess` and `DriverRegistry::discover_with_processes`: caller
+  process-table injection seam with zero ambient `sysprims_proc::snapshot()`
+  fallback, `.grok/runtime/.../node` and executable-basename process
+  classification without `argv`, and content-free
+  `source_partially_enumerated` diagnostics when omitted command lines leave
+  emitted sessions unbound on `argv`-dependent liveness paths.
+- Tagged release declaration (`config/release/release-definition.json`),
+  `scripts/license-check.sh` (`NOTICE` wording and `licvet` SPDX checks), and
+  release-scope `limensafe audit-publish` verification.
+
+### Changed
+
+- **Breaking (Cargo `0.y.z` SemVer):** `Harness` adds `Harness::Agy`, so
+  exhaustive `match` arms on `Harness` must cover `Harness::Agy`.
+  `DriverContext` now carries private extended-process state; callers that
+  constructed `DriverContext` via struct literals should migrate to
+  `DriverContext::new(request, processes)` (or
+  `DriverContext::with_observed_processes`).
+- `ClaudeCodeDriver` extracts bounded content-free `working_directory`,
+  `harness_version`, and `created_at` header metadata and prunes non-matching
+  project directories via forward-slug matching under `--cwd`.
+- Working-directory (`--cwd`) and recency (`--since-hours` / `modified_since`)
+  filters push down into file-walking and SQLite drivers before `max_sessions`
+  truncation so large historical stores do not starve later drivers.
+- Regular SQLite file paths supplied in `RecoveryCensusRequest.source_roots`
+  are strictly bounded to single-file scope (no sibling `sessions/` or
+  `conversations/` directory traversal).
+- `sysprims-proc` upgrades from git `v0.2.1` to crates.io `0.7.0`, and unused
+  `rsfulmen` is removed; `config/release/git-dependencies.txt` and
+  `deny.toml` `allow-git` are now empty.
+- Release publication requires external pre-publication records outside the
+  checkout, explicit `latest` / `prerelease` intent, non-clobbering draft
+  asset uploads, and public repository visibility before immutable promotion.
+
+### Fixed
+
+- Read-only SQLite opening (`open_readonly_wal_sqlite`) uses `file:///` /
+  `file:////` immutable URIs when `-wal` is absent (normalizing Windows
+  `\\?\` verbatim drive and UNC paths) so inspecting cleanly closed WAL-mode
+  databases never creates `-wal` or `-shm` sidecar files on disk.
+- Direct `.grok/agent-host` recovery roots missing `data.sqlite` select
+  `grok-sqlite-v1`, report partial `source_missing` coverage, and recover
+  remaining `sessions/<id>/session.sqlite` databases consistently with `.grok`
+  parent roots.
+
+### Security
+
+- Removing `rsfulmen` eliminates `serde_yaml_ng` and unmaintained
+  `unsafe-libyaml` (`RUSTSEC-2024-0449`), clearing `advisories.ignore` in
+  `deny.toml` to `[]` and updating `serde` past yanked `1.0.229`.
+
 ## [0.4.1] - 2026-12-07
 
 First public release. Version 0.4.0 was tagged but not published; its
@@ -98,5 +164,6 @@ First release slice. Observation only.
 - Provisional `v0` JSON schemas, driver-boundary decision record,
   five-cell native CI.
 
-[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/lanytehq/crowprims/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.1
