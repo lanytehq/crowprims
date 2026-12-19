@@ -39,9 +39,11 @@ object:
 - `session_id`, `harness_version`, working directory, and timestamps are
   harness-reported metadata when that source exposes them.
 - `source` identifies the local metadata container inspected by the driver.
-- `observed_live` and `pid` come only from the `sysprims-proc` snapshot at the
-  report's `observed_at`. A false value means not observed, never proven
-  stopped.
+- `observed_live` and `pid` come only from process/lease/file-descriptor
+  evidence observed at the report's `observed_at`. A false value means not
+  observed, never proven stopped; a true value is liveness observation (subject
+  to OS PID reuse when corroborated by process name/lease alone), never
+  incarnation-bound session ownership, resume proof, or controller authority.
 - `driver` and `compatibility` are crowprims interpretation metadata.
 
 Paths, session identifiers, process identifiers, and timestamps can reveal

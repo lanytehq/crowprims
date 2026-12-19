@@ -731,8 +731,9 @@ fn missing_source_roots_warn_source_missing_on_all_four_drivers() {
         .discover(&DiscoveryRequest::new(home.path().to_path_buf()))
         .unwrap();
     assert!(report.sessions.is_empty());
-    assert_eq!(report.drivers.len(), 4);
+    assert_eq!(report.drivers.len(), 5);
     for id in [
+        "grok-sqlite-v1",
         "claude-code-jsonl-v1",
         "codex-session-meta-v1",
         "grok-session-directory-v1",
@@ -1473,4 +1474,451 @@ fn illegal_session_bounds_fail_closed_without_truncation_signals() {
         assert_eq!(report.warnings.len(), 1);
         assert_eq!(report.warnings[0].code, WarningCode::SourceMissing);
     }
+}
+
+#[test]
+fn claude_code_extracts_header_cwd_and_prunes_unrelated_project_slugs() {
+    use crowprims_sessions::MetadataProvenance;
+
+    let home = FixtureHome::new().unwrap();
+    home.write(
+        ".claude/projects/-work-target/claude-keep.jsonl",
+        br#"{"type":"user","cwd":"/work/target","version":"2.1.334","timestamp":"2026-12-10T17:00:00Z","message":{"content":"NEVER_EMITTED"}}
+"#,
+    )
+    .unwrap();
+    home.write(
+        ".claude/projects/-work-target-sub/claude-sub.jsonl",
+        br#"{"type":"user","cwd":"/work/target/sub","version":"2.1.334","timestamp":"2026-12-10T17:02:00Z"}
+"#,
+    )
+    .unwrap();
+    // Same slug prefix lookalike (`/work-target-evil` -> `-work-target-evil`),
+    // rejected by exact lexical `cwd_contains` after header parse.
+    home.write(
+        ".claude/projects/-work-target-evil/claude-lookalike.jsonl",
+        br#"{"type":"user","cwd":"/work/target-evil","version":"2.1.334","timestamp":"2026-12-10T17:03:00Z"}
+"#,
+    )
+    .unwrap();
+    // Unrelated project slug carrying an invalid timestamp that WOULD warn if
+    // its `.jsonl` leaf were ever opened: forward-slug pruning must skip this
+    // directory at depth 1 with zero warnings.
+    home.write(
+        ".claude/projects/-unrelated-other/claude-poison.jsonl",
+        br#"{"type":"user","cwd":"/unrelated/other","timestamp":"not-a-timestamp"}
+"#,
+    )
+    .unwrap();
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::ClaudeCode);
+    request.working_directory = Some("/work/target".into());
+    let report = DriverRegistry::with_default_drivers()
+        .discover(&request)
+        .unwrap();
+
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(!report.sessions_truncated);
+    let ids: BTreeSet<_> = report
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert_eq!(ids, BTreeSet::from(["claude-keep", "claude-sub"]));
+    for session in &report.sessions {
+        assert_eq!(session.harness_version.as_deref(), Some("2.1.334"));
+        assert_eq!(
+            session.provenance.working_directory,
+            Some(MetadataProvenance::HarnessMetadata)
+        );
+        assert_eq!(
+            session.provenance.created_at,
+            Some(MetadataProvenance::HarnessMetadata)
+        );
+    }
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("NEVER_EMITTED"));
+    assert_discovery_report_schema_valid(&report);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn filter_pushdown_prevents_large_historical_stores_from_starving_later_drivers() {
+    use std::fs::{File, FileTimes};
+    use std::time::{Duration, SystemTime};
+
+    let home = FixtureHome::new().unwrap();
+    let old_mtime =
+        FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let recent_mtime =
+        FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_500_000));
+
+    // 800 Claude sessions across unrelated project slugs + old mtimes.
+    for i in 0..800 {
+        let p = home
+            .write(
+                format!(
+                    ".claude/projects/-other-proj-{idx}/c-{i:04}.jsonl",
+                    idx = i % 20
+                ),
+                br#"{"cwd":"/other/proj","version":"2.1.241","timestamp":"2026-01-01T00:00:00Z"}"#,
+            )
+            .unwrap();
+        let file_times = if i % 2 == 0 { old_mtime } else { recent_mtime };
+        File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_times(file_times)
+            .unwrap();
+    }
+    // 800 Codex sessions (400 old mtime, 400 recent mtime but different cwd).
+    for i in 0..800 {
+        let p = home
+            .write(
+                format!(".codex/sessions/2026/12/01/rollout-noise-{i:04}.jsonl"),
+                &codex_rollout(&format!("codex-noise-{i:04}"), "/other/codex"),
+            )
+            .unwrap();
+        let file_times = if i < 400 { old_mtime } else { recent_mtime };
+        File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_times(file_times)
+            .unwrap();
+    }
+
+    // Matching sessions across all four harnesses!
+    let claude_hit = home
+        .write(
+            ".claude/projects/-work-3leaps/claude-hit.jsonl",
+            br#"{"cwd":"/work/3leaps","version":"2.1.334","timestamp":"2026-12-10T17:00:00Z"}"#,
+        )
+        .unwrap();
+    File::options()
+        .write(true)
+        .open(claude_hit)
+        .unwrap()
+        .set_times(recent_mtime)
+        .unwrap();
+
+    let codex_hit = home
+        .write(
+            ".codex/sessions/2026/12/10/rollout-codex-hit.jsonl",
+            &codex_rollout("codex-hit", "/work/3leaps/crucible"),
+        )
+        .unwrap();
+    File::options()
+        .write(true)
+        .open(codex_hit)
+        .unwrap()
+        .set_times(recent_mtime)
+        .unwrap();
+
+    // Grok 2.x SQLite matching session (+ 50 non-matching sessions in data.sqlite).
+    let ah_root = home.path().join(".grok/agent-host");
+    fs::create_dir_all(ah_root.join("sessions/grok2-hit")).unwrap();
+    let c_grok_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_grok_data
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    for i in 0..50 {
+        c_grok_data
+            .execute(
+                "INSERT INTO ItemTable VALUES (?1, '{\"workspacePaths\":[\"/other/grok\"]}')",
+                [format!("agentHostDaemon:execConfig:grok-noise-{i:03}")],
+            )
+            .unwrap();
+    }
+    c_grok_data
+        .execute(
+            "INSERT INTO ItemTable VALUES ('agentHostDaemon:execConfig:grok2-hit', '{\"workspacePaths\":[\"/work/3leaps\"]}')",
+            [],
+        )
+        .unwrap();
+    drop(c_grok_data);
+    let c_grok_sess = Connection::open(ah_root.join("sessions/grok2-hit/session.sqlite")).unwrap();
+    c_grok_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES ('agentHost:sessionManifest', '{\"sessionId\":\"grok2-hit\",\"createdAtMs\":1797500000000}');
+             INSERT INTO ItemTable VALUES ('agentHost:listingProjection', '{\"title\":\"ignore\",\"updatedAtMs\":1797500100000}');",
+        )
+        .unwrap();
+    drop(c_grok_sess);
+
+    // OpenCode matching session (+ 200 non-matching rows in opencode.db).
+    let oc_db = home
+        .write(".local/share/opencode/opencode.db", b"")
+        .unwrap();
+    fs::remove_file(&oc_db).unwrap();
+    let c_oc = Connection::open(&oc_db).unwrap();
+    c_oc.execute_batch(
+        "CREATE TABLE session_v2 (
+            id TEXT PRIMARY KEY,
+            directory TEXT NOT NULL,
+            version TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL
+        );",
+    )
+    .unwrap();
+    for i in 0..200 {
+        c_oc.execute(
+            "INSERT INTO session_v2 VALUES (?1, '/other/opencode', '1.18.23', 1797500000000, 1797500000000)",
+            [format!("oc-noise-{i:03}")],
+        )
+        .unwrap();
+    }
+    c_oc.execute(
+        "INSERT INTO session_v2 VALUES ('opencode-hit', '/work/3leaps', '1.18.23', 1797500000000, 1797500200000)",
+        [],
+    )
+    .unwrap();
+    drop(c_oc);
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.working_directory = Some("/work/3leaps".into());
+    request.modified_since =
+        Some(time::OffsetDateTime::from_unix_timestamp(1_797_400_000).unwrap());
+    request.max_sessions = 100;
+
+    let report = DriverRegistry::with_default_drivers()
+        .discover(&request)
+        .unwrap();
+
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(
+        !report.sessions_truncated,
+        "1,850 non-matching sessions must not truncate or starve at max_sessions=100"
+    );
+    let ids: BTreeSet<_> = report
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        BTreeSet::from(["claude-hit", "codex-hit", "grok2-hit", "opencode-hit"])
+    );
+    assert_discovery_report_schema_valid(&report);
+}
+
+#[test]
+fn grok_sqlite_and_legacy_session_dir_coexist_and_deduplicate_by_priority() {
+    let home = FixtureHome::new().unwrap();
+    home.write(
+        ".grok/sessions/%2Fwork%2Flegacy/shared-grok/summary.json",
+        b"{}",
+    )
+    .unwrap();
+    home.write(
+        ".grok/sessions/%2Fwork%2Flegacy/legacy-only/summary.json",
+        b"ROLE_MARKER=legacy-grok",
+    )
+    .unwrap();
+
+    let ah_root = home.path().join(".grok/agent-host");
+    fs::create_dir_all(ah_root.join("sessions/shared-grok")).unwrap();
+    let c_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_data
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES (
+                 'agentHostDaemon:execConfig:shared-grok',
+                 '{\"workspacePaths\":[\"/work/modern\"]}'
+             );",
+        )
+        .unwrap();
+    drop(c_data);
+    let c_sess = Connection::open(ah_root.join("sessions/shared-grok/session.sqlite")).unwrap();
+    c_sess
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:sessionManifest',
+                 '{\"sessionId\":\"shared-grok\",\"createdAtMs\":1788084000000}'
+             );
+             INSERT INTO ItemTable VALUES (
+                 'agentHost:listingProjection',
+                 '{\"title\":\"secret-title\",\"updatedAtMs\":1788087600000}'
+             );
+             INSERT INTO cursorDiskKV VALUES ('turn:1', 'ROLE_MARKER=modern-grok');",
+        )
+        .unwrap();
+    drop(c_sess);
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::Grok);
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry.discover(&request).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.sessions.len(), 2);
+
+    let shared = report
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "shared-grok")
+        .unwrap();
+    assert_eq!(shared.driver, "grok-sqlite-v1");
+    assert_eq!(
+        shared.working_directory.as_deref(),
+        Some(std::path::Path::new("/work/modern"))
+    );
+    let legacy = report
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "legacy-only")
+        .unwrap();
+    assert_eq!(legacy.driver, "grok-session-directory-v1");
+
+    // Both SQLite (Grok 2.x) and JSON (Grok 1.x) sources support content-free exact marker search!
+    let search = registry
+        .search_exact(&IdentitySearchRequest {
+            discovery: request,
+            markers: vec![
+                IdentityMarker {
+                    label: "modern".to_owned(),
+                    exact: "ROLE_MARKER=modern-grok".to_owned(),
+                },
+                IdentityMarker {
+                    label: "legacy".to_owned(),
+                    exact: "ROLE_MARKER=legacy-grok".to_owned(),
+                },
+            ],
+            limits: SearchLimits::default(),
+        })
+        .unwrap();
+    assert_eq!(search.matches.len(), 2);
+    let serialized = serde_json::to_string(&search).unwrap();
+    assert!(!serialized.contains("ROLE_MARKER="));
+    assert!(!serialized.contains("secret-title"));
+    assert_discovery_report_schema_valid(&report);
+}
+
+#[test]
+fn single_grok_root_emits_no_spurious_source_missing_from_sibling_driver() {
+    let legacy_home = FixtureHome::new().unwrap();
+    legacy_home
+        .write(".grok/sessions/%2Fwork%2Fone/legacy-1/summary.json", b"{}")
+        .unwrap();
+    let mut legacy_request = DiscoveryRequest::new(legacy_home.path().to_path_buf());
+    legacy_request.harnesses.insert(Harness::Grok);
+    let legacy_report = DriverRegistry::with_default_drivers()
+        .discover(&legacy_request)
+        .unwrap();
+    assert!(
+        legacy_report.warnings.is_empty(),
+        "{:?}",
+        legacy_report.warnings
+    );
+    assert_eq!(legacy_report.sessions.len(), 1);
+    assert_eq!(
+        legacy_report.sessions[0].driver,
+        "grok-session-directory-v1"
+    );
+
+    let modern_home = FixtureHome::new().unwrap();
+    let ah_root = modern_home.path().join(".grok/agent-host");
+    fs::create_dir_all(&ah_root).unwrap();
+    let conn = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO ItemTable VALUES (
+             'agentHostDaemon:execConfig:modern-1',
+             '{\"workspacePaths\":[\"/work/modern\"]}'
+         );",
+    )
+    .unwrap();
+    drop(conn);
+    let mut modern_request = DiscoveryRequest::new(modern_home.path().to_path_buf());
+    modern_request.harnesses.insert(Harness::Grok);
+    let modern_report = DriverRegistry::with_default_drivers()
+        .discover(&modern_request)
+        .unwrap();
+    assert!(
+        modern_report.warnings.is_empty(),
+        "{:?}",
+        modern_report.warnings
+    );
+    assert_eq!(modern_report.sessions.len(), 1);
+    assert_eq!(modern_report.sessions[0].driver, "grok-sqlite-v1");
+}
+
+#[test]
+fn claude_lossy_forward_slug_collision_verifies_header_cwd() {
+    let home = FixtureHome::new().unwrap();
+    // Both `/work/foo` and `/work-foo` encode to `-work-foo` in Claude's project slug.
+    home.write(
+        ".claude/projects/-work-foo/keep-slash.jsonl",
+        b"{\"type\":\"user\",\"cwd\":\"/work/foo\",\"version\":\"2.1.241\",\"timestamp\":\"2026-08-30T10:00:00Z\"}\n",
+    )
+    .unwrap();
+    home.write(
+        ".claude/projects/-work-foo/drop-dash.jsonl",
+        b"{\"type\":\"user\",\"cwd\":\"/work-foo\",\"version\":\"2.1.241\",\"timestamp\":\"2026-08-30T10:01:00Z\"}\n",
+    )
+    .unwrap();
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::ClaudeCode);
+    request.working_directory = Some(std::path::PathBuf::from("/work/foo"));
+    let report = DriverRegistry::with_default_drivers()
+        .discover(&request)
+        .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].session_id, "keep-slash");
+}
+
+#[test]
+fn wal_newer_than_base_db_satisfies_modified_since() {
+    let home = FixtureHome::new().unwrap();
+    let db_path = home.path().join(".local/share/opencode/opencode.db");
+    fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let writer = Connection::open(&db_path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE session_v2 (
+                 id TEXT PRIMARY KEY,
+                 directory TEXT NOT NULL,
+                 version TEXT NOT NULL,
+                 time_created INTEGER NOT NULL,
+                 time_updated INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+    let old_time = std::fs::FileTimes::new()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db_path)
+        .unwrap()
+        .set_times(old_time)
+        .unwrap();
+
+    let now_ms =
+        i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap();
+    writer
+        .execute(
+            "INSERT INTO session_v2 VALUES ('wal-fresh', '/work/wal', '1.18.0', ?1, ?1)",
+            rusqlite::params![now_ms],
+        )
+        .unwrap();
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::OpenCode);
+    request.modified_since = Some(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
+    let report = DriverRegistry::with_default_drivers()
+        .discover(&request)
+        .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].session_id, "wal-fresh");
+    drop(writer);
 }
