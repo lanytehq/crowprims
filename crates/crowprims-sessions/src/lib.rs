@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-pub use drivers::{ClaudeCodeDriver, CodexDriver, GrokDriver, GrokSqliteDriver, OpenCodeDriver};
+pub use drivers::{
+    AgyDriver, ClaudeCodeDriver, CodexDriver, GrokDriver, GrokSqliteDriver, OpenCodeDriver,
+};
 pub use observation::{
     ObservationFailureCode, ObservationIdentity, ObservationLimits, ObservationOperation,
     ObservationReportWork, ObservationWork, RecoveryObservationFailure, RecoveryObservationReport,
@@ -32,6 +34,7 @@ pub const MAX_WARNING_CHARS: usize = 8192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Harness {
+    Agy,
     ClaudeCode,
     Codex,
     Grok,
@@ -43,6 +46,7 @@ impl Harness {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Agy => "agy",
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::Grok => "grok",
@@ -489,6 +493,7 @@ impl DriverRegistry {
     pub fn with_default_drivers() -> Self {
         let mut registry = Self::new();
         registry.register(GrokSqliteDriver);
+        registry.register(AgyDriver);
         registry.register(ClaudeCodeDriver);
         registry.register(CodexDriver);
         registry.register(GrokDriver);
@@ -936,6 +941,7 @@ pub(crate) fn observed_pid(
     processes.iter().find_map(|process| {
         let name = process.name.to_ascii_lowercase();
         let harness_match = match harness {
+            Harness::Agy => name == "agy" || name.starts_with("agy-"),
             Harness::ClaudeCode => name.contains("claude"),
             Harness::Codex => name.contains("codex"),
             Harness::Grok => name.contains("grok"),
@@ -995,6 +1001,7 @@ mod tests {
 
     #[test]
     fn harness_wire_names_match_the_contract() {
+        assert_eq!(serde_json::to_string(&Harness::Agy).unwrap(), "\"agy\"");
         assert_eq!(
             serde_json::to_string(&Harness::ClaudeCode).unwrap(),
             "\"claude-code\""

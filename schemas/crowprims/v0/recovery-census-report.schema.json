@@ -28,7 +28,7 @@
         "type": "object", "additionalProperties": false,
         "required": ["harness", "driver", "requested", "executed", "complete", "allocated", "entries_visited", "metadata_reads", "candidates_examined", "accepted_candidates", "returned_count", "metadata_bytes_read", "invalid_timestamps", "unknown_time_excluded", "unknown_time_included", "reasons"],
         "properties": {
-          "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+          "harness": { "enum": ["agy", "claude-code", "codex", "grok", "opencode"] },
           "driver": { "type": ["string", "null"], "maxLength": 128, "pattern": "^[a-z][a-z0-9-]*$" },
           "requested": { "type": "boolean" },
           "executed": { "type": "boolean" },

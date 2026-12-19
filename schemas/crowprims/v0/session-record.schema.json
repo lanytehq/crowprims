@@ -23,7 +23,7 @@
   "properties": {
     "contract": { "const": "crowprims/session-record/v0" },
     "driver": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
-    "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+    "harness": { "enum": ["agy", "claude-code", "codex", "grok", "opencode"] },
     "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
     "harness_version": { "type": ["string", "null"], "maxLength": 128 },
     "working_directory": { "type": ["string", "null"], "maxLength": 4096 },

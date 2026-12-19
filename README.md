@@ -5,7 +5,7 @@
 
 **Host-side census of coding-harness sessions. Library plus CLI. Not a coding harness, and not a transcript reader.**
 
-crowprims reads content-free session metadata that Claude Code, Codex, Grok, and OpenCode already store on the host. Pluggable drivers normalize that metadata into one record shape. It does not launch, resume, adopt, signal, or terminate sessions, and it does not return transcripts.
+crowprims reads content-free session metadata that Agy, Claude Code, Codex, Grok, and OpenCode already store on the host. Pluggable drivers normalize that metadata into one record shape. It does not launch, resume, adopt, signal, or terminate sessions, and it does not return transcripts.
 
 The library is the product. The `crowprims` binary is a thin diagnostic wrapper and is not published to crates.io. Normalized records use the `v0` contracts in [docs/README.md](docs/README.md). Per-release notes are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -55,7 +55,7 @@ crowprims search --marker 'role=example-role' --json
 crowprims recovery-census --request REQUEST.json --json
 ```
 
-`list` and `get` print normalized metadata. `--since-hours` defaults to 168; pass `0` to disable that bound. `get` takes a harness (`claude-code`, `codex`, `grok`, or `opencode`) and an exact session id.
+`list` and `get` print normalized metadata. `--since-hours` defaults to 168; pass `0` to disable that bound. `get` takes a harness (`agy`, `claude-code`, `codex`, `grok`, or `opencode`) and an exact session id.
 
 `search` takes one or more `--marker LABEL=VALUE` pairs. It inspects bounded driver-owned sources for those exact strings and returns only the labels. Marker values must not be secrets.
 

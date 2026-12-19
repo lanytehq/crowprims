@@ -12,7 +12,7 @@
       "enum": ["invalid_request", "unsupported_version", "unsupported_driver", "source_missing", "source_unreadable", "source_changed", "source_refused", "invalid_timestamp", "budget_exhausted", "report_limit", "cancelled", "internal"]
     },
     "operation": { "enum": ["admit", "enumerate", "read_metadata", "render"] },
-    "harness": { "type": ["string", "null"], "enum": ["claude-code", "codex", "grok", "opencode", null] },
+    "harness": { "type": ["string", "null"], "enum": ["agy", "claude-code", "codex", "grok", "opencode", null] },
     "driver": { "type": ["string", "null"], "maxLength": 128, "pattern": "^[a-z][a-z0-9-]*$" },
     "retryable": { "type": ["boolean", "null"] },
     "detail": { "type": "string", "minLength": 1, "maxLength": 512 }

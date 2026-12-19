@@ -8,13 +8,14 @@
   "properties": {
     "contract": { "const": "crowprims/recovery-census-request/v0" },
     "harnesses": {
-      "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+      "type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": true,
       "items": { "$ref": "#/$defs/harness" }
     },
     "source_roots": {
-      "type": "object", "minProperties": 1, "maxProperties": 4,
+      "type": "object", "minProperties": 1, "maxProperties": 5,
       "additionalProperties": false,
       "properties": {
+        "agy": { "$ref": "#/$defs/root" },
         "claude-code": { "$ref": "#/$defs/root" },
         "codex": { "$ref": "#/$defs/root" },
         "grok": { "$ref": "#/$defs/root" },
@@ -60,7 +61,7 @@
     }
   },
   "$defs": {
-    "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+    "harness": { "enum": ["agy", "claude-code", "codex", "grok", "opencode"] },
     "root": { "type": "string", "minLength": 1, "maxLength": 4096 },
     "nullable_time": { "type": ["string", "null"], "format": "date-time" }
   }

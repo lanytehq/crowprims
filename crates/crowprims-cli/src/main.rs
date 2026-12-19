@@ -120,6 +120,7 @@ struct DiscoveryArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum HarnessArg {
+    Agy,
     ClaudeCode,
     Codex,
     Grok,
@@ -130,6 +131,7 @@ enum HarnessArg {
 impl From<HarnessArg> for Harness {
     fn from(value: HarnessArg) -> Self {
         match value {
+            HarnessArg::Agy => Self::Agy,
             HarnessArg::ClaudeCode => Self::ClaudeCode,
             HarnessArg::Codex => Self::Codex,
             HarnessArg::Grok => Self::Grok,
@@ -400,16 +402,12 @@ mod tests {
     }
 
     #[test]
-    fn opencode_is_the_cli_wire_name() {
-        let cli = Cli::try_parse_from([
-            "crowprims",
-            "list",
-            "--home",
-            "/unused",
-            "--harness",
-            "opencode",
-        ]);
-        assert!(cli.is_ok());
+    fn opencode_and_agy_are_cli_wire_names() {
+        for wire in ["opencode", "agy"] {
+            let cli =
+                Cli::try_parse_from(["crowprims", "list", "--home", "/unused", "--harness", wire]);
+            assert!(cli.is_ok(), "failed for {wire}");
+        }
     }
 
     #[test]

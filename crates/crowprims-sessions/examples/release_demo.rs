@@ -97,6 +97,29 @@ fn build_fixture_home() -> FixtureHome {
                 ('demo-opencode-bad', '/work/bad', '1.18.23', 9223372036854775807, 1788087600000);",
         )
         .expect("opencode rows");
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(agy_root.join("conversations")).expect("agy conversations dir");
+    let agy_sum = Connection::open(agy_root.join("conversation_summaries.db")).expect("agy db");
+    agy_sum
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                workspace_uris TEXT NOT NULL,
+                last_modified_time DATETIME NOT NULL,
+                nesting_depth INTEGER NOT NULL DEFAULT 0,
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                raw_summary BLOB
+            );
+            INSERT INTO conversation_summaries VALUES (
+                'demo-agy-one',
+                '[\"file:///work/agy\"]',
+                '2026-08-30 11:00:00+00:00',
+                0,
+                '',
+                NULL
+            );",
+        )
+        .expect("agy rows");
     home
 }
 
@@ -109,10 +132,10 @@ fn main() {
     let registry = DriverRegistry::with_default_drivers();
     let request = DiscoveryRequest::new(home.path().to_path_buf());
 
-    // List: 2 + 1 + 3 + 2 records; the corrupt leaf and the bad epoch warn.
+    // List: 2 + 1 + 3 + 2 + 1 records; the corrupt leaf and the bad epoch warn.
     let report = registry.discover(&request).expect("discover");
-    assert_eq!(report.sessions.len(), 8, "{:?}", report.sessions);
-    assert_eq!(report.drivers.len(), 5);
+    assert_eq!(report.sessions.len(), 9, "{:?}", report.sessions);
+    assert_eq!(report.drivers.len(), 6);
     let codes = warning_codes(&report);
     assert!(
         codes.contains(&WarningCode::SourceUnreadable),
@@ -125,7 +148,7 @@ fn main() {
     assert!(!report.sessions_truncated);
     assert!(!report.warnings_truncated);
     println!(
-        "list: sessions=8 drivers=5 warnings={} truncated=false warnings_truncated=false",
+        "list: sessions=9 drivers=6 warnings={} truncated=false warnings_truncated=false",
         report.warnings.len()
     );
 
