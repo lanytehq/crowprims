@@ -27,13 +27,12 @@ glob = { version = "0.3" }
 jsonschema = { version = "0.30", default-features = false }
 libc = { version = "0.2" }
 percent-encoding = "2.3"
-rsfulmen = { version = "=0.2.1", default-features = false, features = ["pathfinder"] }
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 same-file = "1.0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-sysprims-proc = { version = "0.2.1", git = "https://github.com/3leaps/sysprims", tag = "v0.2.1" }
+sysprims-proc = "0.7.0"
 tempfile = "3.20"
 walkdir = { version = "2.5" }
 thiserror = "1.0"

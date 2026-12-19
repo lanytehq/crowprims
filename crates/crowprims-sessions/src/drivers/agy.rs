@@ -5,9 +5,9 @@ use super::{
 };
 use crate::recovery::{FailureCode, FailureOperation};
 use crate::{
-    cwd_contains, driver_warning, normalize_lexical, Compatibility, DriverContext,
-    DriverDescriptor, DriverError, DriverOutput, DriverWarning, Harness, IdentityMarker,
-    IdentityMatch, MetadataProvenance, ProcessEvidence, RecoveryDriverContext,
+    cwd_contains, driver_warning, is_harness_process, normalize_lexical, Compatibility,
+    DriverContext, DriverDescriptor, DriverError, DriverOutput, DriverWarning, Harness,
+    IdentityMarker, IdentityMatch, MetadataProvenance, ProcessView, RecoveryDriverContext,
     RecoveryDriverOutput, SearchDriverOutput, SearchLimits, SessionDriver, SessionProvenance,
     SessionRecord, SessionSource, SourceKind, WarningCode, MAX_PATH_CHARS, MAX_SESSION_ID_CHARS,
     SESSION_RECORD_CONTRACT,
@@ -561,23 +561,6 @@ fn extract_trajectory_metadata(blob: &[u8]) -> Result<TrajectoryMetadataSummary,
     Ok(summary)
 }
 
-fn is_agy_process(process: &ProcessEvidence) -> bool {
-    let check_name = |raw: &str| {
-        let base = Path::new(raw)
-            .file_name()
-            .and_then(|os| os.to_str())
-            .unwrap_or(raw)
-            .to_ascii_lowercase();
-        let stem = base.strip_suffix(".exe").unwrap_or(&base);
-        stem == "agy" || stem.starts_with("agy-")
-    };
-    check_name(&process.name)
-        || process
-            .command_line
-            .first()
-            .is_some_and(|arg| check_name(arg))
-}
-
 fn extract_argv_conversation_id(command_line: &[String]) -> Option<String> {
     let mut iter = command_line.iter();
     while let Some(arg) = iter.next() {
@@ -596,26 +579,42 @@ fn extract_argv_conversation_id(command_line: &[String]) -> Option<String> {
     None
 }
 
-fn resolve_agy_live_pids(agy_root: &Path, processes: &[ProcessEvidence]) -> BTreeMap<String, u32> {
+fn resolve_agy_live_pids_in_context(
+    agy_root: &Path,
+    context: &DriverContext<'_>,
+) -> (BTreeMap<String, u32>, bool) {
     let filter = FdFilter {
         kind: Some(FdKind::File),
     };
-    resolve_agy_live_pids_with(agy_root, processes, |pid| {
+    let mut views = Vec::new();
+    context.for_each_process_view(|view| views.push(view));
+    resolve_agy_live_pids_with(agy_root, &views, |pid| {
         sysprims_proc::list_fds(pid, Some(&filter))
             .map(|snap| snap.fds.into_iter().filter_map(|fd| fd.path).collect())
             .unwrap_or_default()
     })
 }
 
+#[cfg(test)]
+fn resolve_agy_live_pids(
+    agy_root: &Path,
+    processes: &[crate::ProcessEvidence],
+) -> BTreeMap<String, u32> {
+    let req = crate::DiscoveryRequest::new(agy_root.to_path_buf());
+    let ctx = DriverContext::new(&req, processes);
+    resolve_agy_live_pids_in_context(agy_root, &ctx).0
+}
+
 fn resolve_agy_live_pids_with<F>(
     agy_root: &Path,
-    processes: &[ProcessEvidence],
+    processes: &[ProcessView<'_>],
     mut list_file_fds: F,
-) -> BTreeMap<String, u32>
+) -> (BTreeMap<String, u32>, bool)
 where
     F: FnMut(u32) -> Vec<String>,
 {
     let mut live = BTreeMap::new();
+    let mut unmatched_missing_cmdline = false;
     let presence_dir = agy_root.join("presence");
     let mut presence_roots = Vec::new();
     let presence_safe = match fs::symlink_metadata(&presence_dir) {
@@ -634,7 +633,7 @@ where
     }
 
     for process in processes {
-        if !is_agy_process(process) {
+        if process.pid == 0 || !is_harness_process(Harness::Agy, *process) {
             continue;
         }
         let mut matched_via_fd = false;
@@ -658,12 +657,16 @@ where
             }
         }
         if !matched_via_fd {
-            if let Some(sid) = extract_argv_conversation_id(&process.command_line) {
-                live.entry(sid).or_insert(process.pid);
+            if let Some(argv) = process.command_line {
+                if let Some(sid) = extract_argv_conversation_id(argv) {
+                    live.entry(sid).or_insert(process.pid);
+                }
+            } else {
+                unmatched_missing_cmdline = true;
             }
         }
     }
-    live
+    (live, unmatched_missing_cmdline)
 }
 
 fn max_sqlite_mtime(db_path: &Path) -> Option<OffsetDateTime> {
@@ -1190,7 +1193,8 @@ impl SessionDriver for AgyDriver {
             return Ok(output);
         }
 
-        let live_pids = resolve_agy_live_pids(&agy_root, context.processes);
+        let (live_pids, unmatched_agy_missing_cmdline) =
+            resolve_agy_live_pids_in_context(&agy_root, context);
         let expected_cwd = if targeted {
             None
         } else {
@@ -1476,6 +1480,19 @@ impl SessionDriver for AgyDriver {
                 modified_since,
                 &mut output,
             );
+        }
+
+        if unmatched_agy_missing_cmdline
+            && output
+                .sessions
+                .iter()
+                .any(|record| !record.observed_live && context.request.matches(record))
+        {
+            output.warnings.push(driver_warning(
+                WarningCode::SourcePartiallyEnumerated,
+                "Agy process command line omitted; argv liveness fallback was not evaluated"
+                    .to_owned(),
+            ));
         }
 
         Ok(output)
@@ -2690,7 +2707,7 @@ fn recovery_agy_fallback_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DiscoveryRequest;
+    use crate::{DiscoveryRequest, ProcessEvidence};
     use crowprims_testkit::FixtureHome;
     use rusqlite::Connection;
 
@@ -2783,9 +2800,16 @@ mod tests {
         assert!(resolved.is_empty());
         assert!(!resolved.contains_key("conv-stale"));
 
-        let simulated = resolve_agy_live_pids_with(&agy_root, &live_agy, |_pid| {
+        let live_views = [ProcessView {
+            pid: self_pid,
+            name: "agy",
+            executable_path: None,
+            command_line: Some(&live_agy[0].command_line),
+        }];
+        let (simulated, unmatched) = resolve_agy_live_pids_with(&agy_root, &live_views, |_pid| {
             vec![live_lock.to_string_lossy().into_owned()]
         });
+        assert!(!unmatched);
         assert_eq!(simulated.get("conv-live").copied(), Some(self_pid));
         assert!(!simulated.contains_key("conv-stale"));
         drop(held_fd);
@@ -2871,10 +2895,7 @@ mod tests {
         assert!(!agy_root.join("conversation_summaries.db-wal").exists());
 
         let request = DiscoveryRequest::new(home.path().to_path_buf());
-        let ctx = DriverContext {
-            request: &request,
-            processes: &[],
-        };
+        let ctx = DriverContext::new(&request, &[]);
         let out = AgyDriver.discover(&ctx).unwrap();
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert_eq!(out.sessions.len(), 1);
@@ -2949,10 +2970,7 @@ mod tests {
         symlink(&outside_gemini, home_with_linked_gemini.join(".gemini")).unwrap();
 
         let req1 = DiscoveryRequest::new(home_with_linked_gemini);
-        let ctx1 = DriverContext {
-            request: &req1,
-            processes: &[],
-        };
+        let ctx1 = DriverContext::new(&req1, &[]);
         assert!(matches!(
             AgyDriver.discover(&ctx1),
             Err(DriverError::UnsafeSource { .. })
@@ -2969,10 +2987,7 @@ mod tests {
         symlink(&real_home, &linked_home).unwrap();
 
         let req2 = DiscoveryRequest::new(linked_home);
-        let ctx2 = DriverContext {
-            request: &req2,
-            processes: &[],
-        };
+        let ctx2 = DriverContext::new(&req2, &[]);
         assert!(matches!(
             AgyDriver.discover(&ctx2),
             Err(DriverError::UnsafeSource { .. })

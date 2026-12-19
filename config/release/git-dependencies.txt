@@ -3,4 +3,3 @@
 # requires each manifest entry to name exactly this crate, version, repository
 # and tag, and every git source in Cargo.lock to be one of these repositories at
 # this tag and commit (the commit the tag named when it was reviewed).
-sysprims-proc 0.2.1 https://github.com/3leaps/sysprims v0.2.1 0192fe424925f60536c5bdb93839eeb64175c857

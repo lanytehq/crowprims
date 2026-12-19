@@ -6,9 +6,9 @@ use super::{
 };
 use crate::recovery::{FailureCode, FailureOperation};
 use crate::{
-    cwd_contains, driver_warning, normalize_lexical, observed_pid, Compatibility, DriverContext,
-    DriverDescriptor, DriverError, DriverOutput, DriverWarning, Harness, IdentityMarker,
-    IdentityMatch, MetadataProvenance, ProcessEvidence, RecoveryDriverContext,
+    cwd_contains, driver_warning, is_harness_process, normalize_lexical, observed_pid_in_context,
+    Compatibility, DriverContext, DriverDescriptor, DriverError, DriverOutput, DriverWarning,
+    Harness, IdentityMarker, IdentityMatch, MetadataProvenance, RecoveryDriverContext,
     RecoveryDriverOutput, SearchDriverOutput, SearchLimits, SessionDriver, SessionProvenance,
     SessionRecord, SessionSource, SourceKind, WarningCode, SESSION_RECORD_CONTRACT,
 };
@@ -74,35 +74,38 @@ fn validate_raw_item_key(raw_key: &[u8], raw_key_len: i64) -> Option<&str> {
     (text.chars().count() <= 512).then_some(text)
 }
 
-fn is_grok_process(process: &ProcessEvidence) -> bool {
-    if process.name.to_ascii_lowercase().contains("grok") {
-        return true;
-    }
-    process
-        .command_line
-        .first()
-        .and_then(|arg0| Path::new(arg0).file_name())
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().contains("grok"))
-}
-
-fn resolve_grok_pid(
+fn resolve_grok_pid_in_context(
     session_id: &str,
     writer_pids: Option<&BTreeSet<u32>>,
-    processes: &[ProcessEvidence],
+    context: &DriverContext<'_>,
 ) -> Option<u32> {
     if let Some(candidates) = writer_pids {
         for pid in candidates {
-            if *pid > 0
-                && processes
-                    .iter()
-                    .any(|proc| proc.pid == *pid && is_grok_process(proc))
-            {
-                return Some(*pid);
+            if *pid > 0 {
+                let mut matched = false;
+                context.for_each_process_view(|proc| {
+                    if proc.pid == *pid && is_harness_process(Harness::Grok, proc) {
+                        matched = true;
+                    }
+                });
+                if matched {
+                    return Some(*pid);
+                }
             }
         }
     }
-    observed_pid(Harness::Grok, session_id, processes)
+    observed_pid_in_context(Harness::Grok, session_id, context)
+}
+
+#[cfg(test)]
+fn resolve_grok_pid(
+    session_id: &str,
+    writer_pids: Option<&BTreeSet<u32>>,
+    processes: &[crate::ProcessEvidence],
+) -> Option<u32> {
+    let req = crate::DiscoveryRequest::new(PathBuf::from("/tmp"));
+    let ctx = DriverContext::new(&req, processes);
+    resolve_grok_pid_in_context(session_id, writer_pids, &ctx)
 }
 
 fn parse_writer_lease_key(key: &str) -> Option<(&str, u32)> {
@@ -734,7 +737,7 @@ impl SessionDriver for GrokSqliteDriver {
             }
 
             let pid =
-                resolve_grok_pid(&session_id, writer_pids.get(&session_id), context.processes);
+                resolve_grok_pid_in_context(&session_id, writer_pids.get(&session_id), context);
             let cwd_prov = cwd_opt
                 .as_ref()
                 .map(|_| MetadataProvenance::HarnessMetadata);
@@ -793,6 +796,36 @@ impl SessionDriver for GrokSqliteDriver {
         } else if matched_records.len() > context.request.max_sessions {
             matched_records.truncate(context.request.max_sessions);
             output.truncated = true;
+        }
+        let grok_cmdline_omitted = context.has_omitted_command_line(Harness::Grok);
+        let needs_liveness_warning = matched_records
+            .iter()
+            .filter(|record| !record.observed_live && context.request.matches(record))
+            .any(|record| {
+                if grok_cmdline_omitted {
+                    return true;
+                }
+                context.observed_processes().is_some_and(|observed| {
+                    writer_pids
+                        .get(&record.session_id)
+                        .is_some_and(|candidates| {
+                            candidates.iter().any(|candidate_pid| {
+                                *candidate_pid > 0
+                                    && observed.iter().any(|proc| {
+                                        proc.pid() == *candidate_pid
+                                            && proc.executable_path().is_none()
+                                            && proc.command_line().is_none()
+                                    })
+                            })
+                        })
+                })
+            });
+        if needs_liveness_warning {
+            output.warnings.push(driver_warning(
+                WarningCode::SourcePartiallyEnumerated,
+                "Grok process command line omitted; argv liveness fallback was not evaluated"
+                    .to_owned(),
+            ));
         }
         output.sessions = matched_records;
         Ok(output)
@@ -1910,10 +1943,7 @@ mod tests {
             name: "grok".to_owned(),
             command_line: vec!["grok".to_owned()],
         }];
-        let ctx = DriverContext {
-            request: &request,
-            processes: &processes,
-        };
+        let ctx = DriverContext::new(&request, &processes);
         let out = GrokSqliteDriver.discover(&ctx).unwrap();
         assert_eq!(out.sessions.len(), 1);
         assert_eq!(
@@ -1973,10 +2003,7 @@ mod tests {
         std::os::unix::fs::symlink(&external, ah_root.join("sessions")).unwrap();
 
         let request = DiscoveryRequest::new(home.path().to_path_buf());
-        let ctx = DriverContext {
-            request: &request,
-            processes: &[],
-        };
+        let ctx = DriverContext::new(&request, &[]);
         let out = GrokSqliteDriver.discover(&ctx).unwrap();
         assert!(
             out.warnings
@@ -2027,10 +2054,7 @@ mod tests {
         drop(c1);
 
         let request = DiscoveryRequest::new(home.path().to_path_buf());
-        let ctx = DriverContext {
-            request: &request,
-            processes: &[],
-        };
+        let ctx = DriverContext::new(&request, &[]);
         let out = GrokSqliteDriver.discover(&ctx).unwrap();
         assert!(
             out.sessions.is_empty(),

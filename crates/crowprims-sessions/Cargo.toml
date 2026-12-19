@@ -15,7 +15,6 @@ glob.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true
 walkdir.workspace = true
-rsfulmen.workspace = true
 rusqlite.workspace = true
 same-file.workspace = true
 serde.workspace = true
