@@ -16,8 +16,8 @@ crate boundary is accepted in `docs/decisions/ADR-0001-controller-crate-boundary
   inspect a bounded source representation only for case-sensitive equality;
   it never returns marker values, snippets, or surrounding content.
 - Keep harness-specific parsing behind `SessionDriver` implementations.
-- Reuse `sysprims-proc` for process inspection and `rsfulmen` for safe file
-  discovery; do not add platform process FFI here.
+- Reuse `sysprims-proc` for process inspection and bounded root-contained
+  traversal for file discovery; do not add platform process FFI here.
 - Machine JSON goes to stdout. Diagnostics go to stderr.
 - Keep dependencies permissively licensed and run `cargo deny check`.
 - Do not put private planning references, local paths, or credentials in

@@ -64,8 +64,15 @@ Positive matches remain positive when a later bound is reached and carry
 environment-name discovery, marker configuration files, and deeper forensic
 search require separate safeguards and are outside this decision.
 
-Process evidence comes from `sysprims-proc`. Drivers never implement platform
-process inspection and never act on a discovered process.
+Process evidence comes from `sysprims-proc` (`DriverRegistry::discover`) or
+caller-supplied `ObservedProcess` observations (`DriverRegistry::discover_with_processes`,
+which never calls `sysprims_proc::snapshot()`, though `AgyDriver` still inspects
+open `presence/<conversation-id>.lock` file descriptors via `sysprims_proc::list_fds`
+for identified Agy PIDs). When caller-supplied observations omit command-line
+arguments and an emitted session remains unbound on an `argv`-dependent liveness
+or fallback path, the driver emits a content-free `source_partially_enumerated`
+warning. Drivers never implement platform process inspection FFI and never act
+on a discovered process.
 
 ## Consequences
 

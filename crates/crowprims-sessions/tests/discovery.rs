@@ -1,6 +1,6 @@
 use crowprims_sessions::{
     driver_complete, DiscoveryReport, DiscoveryRequest, DriverRegistry, Harness, IdentityMarker,
-    IdentitySearchRequest, SearchLimits, WarningCode,
+    IdentitySearchRequest, ObservedProcess, SearchLimits, WarningCode,
 };
 use crowprims_testkit::FixtureHome;
 use rusqlite::Connection;
@@ -2325,4 +2325,338 @@ fn agy_malformed_summary_rows_recover_verified_conversation_dbs_but_refuse_unver
     assert_eq!(one_slot_report.sessions[0].session_id, "agy-warn-one-slot");
     assert!(!one_slot_report.sessions_truncated);
     assert_discovery_report_schema_valid(&one_slot_report);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn discover_with_processes_binds_grok_runtime_node_and_agy_fd_without_command_line_or_ambient_snapshot(
+) {
+    let home = FixtureHome::new().unwrap();
+
+    // Grok 2.x store: `grok2-live` held by `.grok/runtime/.../node` PID 77_001;
+    // `grok2-recycled` held by generic `/usr/local/bin/node` PID 77_002 (must be refused).
+    let ah_root = home.path().join(".grok/agent-host");
+    fs::create_dir_all(&ah_root).unwrap();
+    let g_conn = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    g_conn
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES
+                 ('agentHostDaemon:execConfig:grok2-live', '{\"workspacePaths\":[\"/work/g2\"]}'),
+                 ('agentHostDaemon:sessionHost:grok2-live:77001:inst-a:writer', '77001'),
+                 ('agentHostDaemon:execConfig:grok2-recycled', '{\"workspacePaths\":[\"/work/g2\"]}'),
+                 ('agentHostDaemon:sessionHost:grok2-recycled:77002:inst-b:writer', '77002');",
+        )
+        .unwrap();
+    drop(g_conn);
+
+    // Agy store: `agy-fd-live` has an open lock FD held by this test process (`self_pid`);
+    // `agy-closed` is a closed historical session.
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(agy_root.join("presence")).unwrap();
+    let held_lock = fs::File::create(agy_root.join("presence/agy-fd-live.lock")).unwrap();
+    let a_conn = Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
+    a_conn
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 workspace_uris TEXT NOT NULL,
+                 last_modified_time DATETIME NOT NULL,
+                 nesting_depth INTEGER NOT NULL DEFAULT 0,
+                 parent_conversation_id TEXT NOT NULL DEFAULT '',
+                 raw_summary BLOB
+             );
+             INSERT INTO conversation_summaries VALUES
+                 ('agy-fd-live', '[\"file:///work/agy\"]', '2026-08-30 11:10:00+00:00', 0, '', NULL),
+                 ('agy-closed', '[\"file:///work/agy\"]', '2026-08-30 11:00:00+00:00', 0, '', NULL);",
+        )
+        .unwrap();
+    drop(a_conn);
+
+    let registry = DriverRegistry::with_default_drivers();
+    let mut req = DiscoveryRequest::new(home.path().to_path_buf());
+    req.harnesses = BTreeSet::from([Harness::Agy, Harness::Grok]);
+
+    // 1) Empty `&[]` must NOT invoke ambient `sysprims_proc::snapshot()`, even though
+    // `self_pid` is actively holding `presence/agy-fd-live.lock` open right now!
+    let empty_report = registry.discover_with_processes(&req, &[]).unwrap();
+    assert_discovery_report_schema_valid(&empty_report);
+    for rec in &empty_report.sessions {
+        assert!(
+            !rec.observed_live && rec.pid.is_none(),
+            "empty injected process slice must never fall back to ambient snapshot: {rec:?}"
+        );
+    }
+
+    // 2) Inject `ObservedProcess::without_command_line` entries:
+    // - Grok 2.x BSD `name == "node"` under `/.grok/runtime/.../node` binds `grok2-live` without argv!
+    // - Generic `/usr/local/bin/node` is NOT treated as Grok (`grok2-recycled` stays `observed_live == false`).
+    // - `self_pid` with `executable_path = /opt/bin/agy` binds `agy-fd-live` via open lock FD without argv,
+    //   and emits zero `SourcePartiallyEnumerated` warnings on `agy-sqlite-v1` despite `agy-closed`!
+    let self_pid = std::process::id();
+    let injected = vec![
+        ObservedProcess::without_command_line(
+            77_001,
+            "node",
+            Some(PathBuf::from("/opt/host/.grok/runtime/ab12/node/bin/node")),
+        ),
+        ObservedProcess::without_command_line(
+            77_002,
+            "node",
+            Some(PathBuf::from("/usr/local/bin/node")),
+        ),
+        ObservedProcess::without_command_line(
+            self_pid,
+            "wrapper",
+            Some(PathBuf::from("/opt/bin/agy")),
+        ),
+    ];
+    let live_only_grok_req = {
+        let mut r = DiscoveryRequest::new(home.path().to_path_buf());
+        r.harnesses = BTreeSet::from([Harness::Grok]);
+        r.session_id = Some("grok2-live".to_owned());
+        r
+    };
+    let grok_live_report = registry
+        .discover_with_processes(&live_only_grok_req, &injected)
+        .unwrap();
+    assert_eq!(grok_live_report.sessions.len(), 1);
+    assert!(grok_live_report.sessions[0].observed_live);
+    assert_eq!(grok_live_report.sessions[0].pid, Some(77_001));
+    assert!(
+        !grok_live_report
+            .warnings
+            .iter()
+            .any(|w| w.driver == "grok-sqlite-v1"),
+        "bound Grok writer-lease session must not emit liveness warning: {:?}",
+        grok_live_report.warnings
+    );
+
+    let combined = registry.discover_with_processes(&req, &injected).unwrap();
+    assert_discovery_report_schema_valid(&combined);
+
+    let g_recycled = combined
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "grok2-recycled")
+        .unwrap();
+    assert!(!g_recycled.observed_live);
+    assert_eq!(g_recycled.pid, None);
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let agy_live = combined
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "agy-fd-live")
+            .unwrap();
+        assert!(agy_live.observed_live);
+        assert_eq!(agy_live.pid, Some(self_pid));
+        assert!(
+            !combined
+                .warnings
+                .iter()
+                .any(|w| w.driver == "agy-sqlite-v1"),
+            "FD-matched Agy process must not emit argv fallback warning: {:?}",
+            combined.warnings
+        );
+    }
+    drop(held_lock);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn discover_with_processes_warns_on_omitted_command_line_without_false_positive_on_empty_argv_or_unrelated_processes(
+) {
+    let home = FixtureHome::new().unwrap();
+
+    // Populate one unbound session in each of the 6 drivers.
+    home.write(
+        ".claude/projects/work/claude-s1.jsonl",
+        b"{\"type\":\"user\",\"cwd\":\"/work/claude\",\"timestamp\":\"2026-08-30T10:00:00Z\",\"version\":\"2.1.0\"}\n",
+    )
+    .unwrap();
+    home.write(
+        ".codex/sessions/2026/08/30/rollout-codex-s1.jsonl",
+        b"{\"timestamp\":\"2026-08-30T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-s1\",\"timestamp\":\"2026-08-30T10:00:00Z\",\"cwd\":\"/work/codex\",\"cli_version\":\"0.151.0\"}}\n",
+    )
+    .unwrap();
+    home.write(
+        ".grok/sessions/%2Fwork%2Fgrok1/grok1-s1/summary.json",
+        b"{}",
+    )
+    .unwrap();
+
+    let oc_dir = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&oc_dir).unwrap();
+    let oc_conn = Connection::open(oc_dir.join("opencode.db")).unwrap();
+    oc_conn
+        .execute_batch(
+            "CREATE TABLE session_v2 (
+                 id TEXT PRIMARY KEY,
+                 directory TEXT NOT NULL,
+                 version TEXT NOT NULL,
+                 time_created INTEGER NOT NULL,
+                 time_updated INTEGER NOT NULL
+             );
+             INSERT INTO session_v2 VALUES
+                 ('opencode-s1', '/work/opencode', '1.18.0', 1788084000000, 1788087600000);",
+        )
+        .unwrap();
+    drop(oc_conn);
+
+    let ah_root = home.path().join(".grok/agent-host");
+    fs::create_dir_all(&ah_root).unwrap();
+    let g_conn = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    g_conn
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable VALUES
+                 ('agentHostDaemon:execConfig:grok2-s1', '{\"workspacePaths\":[\"/work/g2\"]}'),
+                 ('agentHostDaemon:sessionHost:grok2-s1:88005:inst-1:writer', '88005');",
+        )
+        .unwrap();
+    drop(g_conn);
+
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_root).unwrap();
+    let a_conn = Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
+    a_conn
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 workspace_uris TEXT NOT NULL,
+                 last_modified_time DATETIME NOT NULL,
+                 nesting_depth INTEGER NOT NULL DEFAULT 0,
+                 parent_conversation_id TEXT NOT NULL DEFAULT '',
+                 raw_summary BLOB
+             );
+             INSERT INTO conversation_summaries VALUES
+                 ('agy-s1', '[\"file:///work/agy\"]', '2026-08-30 11:00:00+00:00', 0, '', NULL);",
+        )
+        .unwrap();
+    drop(a_conn);
+
+    let registry = DriverRegistry::with_default_drivers();
+    let req = DiscoveryRequest::new(home.path().to_path_buf());
+
+    // Subcase A: Unrelated `zsh` with `command_line: None` + harness processes with
+    // `Some(Vec::new())` (observed empty argv) + invalid `pid == 0` -> ZERO warnings
+    // and `pid == 0` never binds!
+    let benign_processes = vec![
+        ObservedProcess::without_command_line(9001, "zsh", Some(PathBuf::from("/bin/zsh"))),
+        ObservedProcess::with_command_line(
+            9002,
+            "claude",
+            Some(PathBuf::from("/usr/bin/claude")),
+            Vec::new(),
+        ),
+        ObservedProcess::with_command_line(
+            0,
+            "claude",
+            Some(PathBuf::from("/usr/bin/claude")),
+            vec!["--resume=claude-s1".to_owned()],
+        ),
+    ];
+    let benign_report = registry
+        .discover_with_processes(&req, &benign_processes)
+        .unwrap();
+    assert_discovery_report_schema_valid(&benign_report);
+    assert!(
+        benign_report.warnings.is_empty(),
+        "unrelated omitted cmdline or observed empty argv must not warn: {:?}",
+        benign_report.warnings
+    );
+    assert!(benign_report.sessions.iter().all(|s| s.pid.is_none()));
+
+    // Subcase B: Matching harness processes omit `command_line` (`None`) -> all 6 drivers
+    // emit `WarningCode::SourcePartiallyEnumerated` with content-free messages!
+    let omitted_processes = vec![
+        ObservedProcess::without_command_line(
+            9101,
+            "claude",
+            Some(PathBuf::from("/secret-path-1/claude")),
+        ),
+        ObservedProcess::without_command_line(
+            9102,
+            "codex",
+            Some(PathBuf::from("/secret-path-2/codex")),
+        ),
+        ObservedProcess::without_command_line(
+            9103,
+            "opencode",
+            Some(PathBuf::from("/secret-path-3/opencode")),
+        ),
+        ObservedProcess::without_command_line(
+            9104,
+            "node",
+            Some(PathBuf::from(
+                "/secret-path-4/.grok/runtime/v2/node/bin/node",
+            )),
+        ),
+        ObservedProcess::without_command_line(
+            9105,
+            "agy",
+            Some(PathBuf::from("/secret-path-5/agy")),
+        ),
+    ];
+    let warned_report = registry
+        .discover_with_processes(&req, &omitted_processes)
+        .unwrap();
+    assert_discovery_report_schema_valid(&warned_report);
+    for driver_id in [
+        "agy-sqlite-v1",
+        "claude-code-jsonl-v1",
+        "codex-session-meta-v1",
+        "grok-session-directory-v1",
+        "grok-sqlite-v1",
+        "opencode-sqlite-v2",
+    ] {
+        assert!(
+            warned_report
+                .warnings
+                .iter()
+                .any(|w| w.driver == driver_id && w.code == WarningCode::SourcePartiallyEnumerated),
+            "expected SourcePartiallyEnumerated for {driver_id}: {:?}",
+            warned_report.warnings
+        );
+    }
+    let serialized = serde_json::to_string(&warned_report).unwrap();
+    for secret in [
+        "secret-path-1",
+        "secret-path-2",
+        "secret-path-3",
+        "secret-path-4",
+        "secret-path-5",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "warning must never echo executable_path ({secret})"
+        );
+    }
+
+    // Subcase C: Writer-lease PID 88_005 exists in `processes` with BOTH `executable_path: None`
+    // and `command_line: None` (and no other Grok process): `grok-sqlite-v1` refuses liveness
+    // AND emits `SourcePartiallyEnumerated` without echoing the process name!
+    let mut grok_req = DiscoveryRequest::new(home.path().to_path_buf());
+    grok_req.harnesses = BTreeSet::from([Harness::Grok]);
+    grok_req.session_id = Some("grok2-s1".to_owned());
+    let unresolved_lease = vec![ObservedProcess::without_command_line(
+        88_005,
+        "SECRET_PROC_NAME_SENTINEL",
+        None,
+    )];
+    let lease_report = registry
+        .discover_with_processes(&grok_req, &unresolved_lease)
+        .unwrap();
+    assert_discovery_report_schema_valid(&lease_report);
+    assert_eq!(lease_report.sessions.len(), 1);
+    assert!(!lease_report.sessions[0].observed_live);
+    assert!(lease_report
+        .warnings
+        .iter()
+        .any(|w| w.driver == "grok-sqlite-v1" && w.code == WarningCode::SourcePartiallyEnumerated));
+    assert!(!serde_json::to_string(&lease_report)
+        .unwrap()
+        .contains("SECRET_PROC_NAME_SENTINEL"));
 }

@@ -365,9 +365,168 @@ pub struct ProcessEvidence {
     pub command_line: Vec<String>,
 }
 
+/// Caller-supplied or snapshotted host process observation for session liveness.
+///
+/// Distinguishes an omitted command line (`command_line() == None`, for example
+/// when a polling daemon skips per-PID argument syscalls) from an observed empty
+/// command line (`command_line() == Some(&[])`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedProcess {
+    pid: u32,
+    name: String,
+    executable_path: Option<PathBuf>,
+    command_line: Option<Vec<String>>,
+}
+
+impl ObservedProcess {
+    /// Construct a process observation where command-line arguments were not collected.
+    #[must_use]
+    pub fn without_command_line(
+        pid: u32,
+        name: impl Into<String>,
+        executable_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            pid,
+            name: name.into(),
+            executable_path,
+            command_line: None,
+        }
+    }
+
+    /// Construct a process observation with an observed command-line argument vector.
+    #[must_use]
+    pub fn with_command_line(
+        pid: u32,
+        name: impl Into<String>,
+        executable_path: Option<PathBuf>,
+        command_line: Vec<String>,
+    ) -> Self {
+        Self {
+            pid,
+            name: name.into(),
+            executable_path,
+            command_line: Some(command_line),
+        }
+    }
+
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn executable_path(&self) -> Option<&Path> {
+        self.executable_path.as_deref()
+    }
+
+    #[must_use]
+    pub fn command_line(&self) -> Option<&[String]> {
+        self.command_line.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) fn as_view(&self) -> ProcessView<'_> {
+        ProcessView {
+            pid: self.pid,
+            name: &self.name,
+            executable_path: self.executable_path.as_deref(),
+            command_line: self.command_line.as_deref(),
+        }
+    }
+
+    #[must_use]
+    fn to_legacy_evidence(&self) -> ProcessEvidence {
+        ProcessEvidence {
+            pid: self.pid,
+            name: self.name.clone(),
+            command_line: self.command_line.clone().unwrap_or_default(),
+        }
+    }
+}
+
+impl From<ProcessEvidence> for ObservedProcess {
+    fn from(value: ProcessEvidence) -> Self {
+        Self::with_command_line(value.pid, value.name, None, value.command_line)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProcessView<'a> {
+    pub pid: u32,
+    pub name: &'a str,
+    pub executable_path: Option<&'a Path>,
+    pub command_line: Option<&'a [String]>,
+}
+
 pub struct DriverContext<'a> {
     pub request: &'a DiscoveryRequest,
     pub processes: &'a [ProcessEvidence],
+    observed_processes: Option<&'a [ObservedProcess]>,
+}
+
+impl<'a> DriverContext<'a> {
+    #[must_use]
+    pub const fn new(request: &'a DiscoveryRequest, processes: &'a [ProcessEvidence]) -> Self {
+        Self {
+            request,
+            processes,
+            observed_processes: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_observed_processes(
+        request: &'a DiscoveryRequest,
+        processes: &'a [ProcessEvidence],
+        observed_processes: &'a [ObservedProcess],
+    ) -> Self {
+        Self {
+            request,
+            processes,
+            observed_processes: Some(observed_processes),
+        }
+    }
+
+    /// Extended process observations when available (including `executable_path`
+    /// and `None` vs `Some(&[])` command-line presence).
+    #[must_use]
+    pub const fn observed_processes(&self) -> Option<&'a [ObservedProcess]> {
+        self.observed_processes
+    }
+
+    pub(crate) fn for_each_process_view(&self, mut f: impl FnMut(ProcessView<'a>)) {
+        if let Some(observed) = self.observed_processes {
+            for process in observed {
+                f(process.as_view());
+            }
+        } else {
+            for process in self.processes {
+                f(ProcessView {
+                    pid: process.pid,
+                    name: &process.name,
+                    executable_path: None,
+                    command_line: Some(&process.command_line),
+                });
+            }
+        }
+    }
+
+    pub(crate) fn has_omitted_command_line(&self, harness: Harness) -> bool {
+        self.observed_processes.is_some_and(|observed| {
+            observed.iter().any(|process| {
+                process.pid > 0
+                    && process.command_line.is_none()
+                    && (is_harness_process(harness, process.as_view())
+                        || (process.executable_path.is_none() && process.name.is_empty()))
+            })
+        })
+    }
 }
 
 /// Driver-side warning detail before the registry attaches the driver id.
@@ -528,9 +687,56 @@ impl DriverRegistry {
             return Err(DiscoveryRequestError::InvalidMaxSessions);
         }
         let mut warnings = Vec::new();
-        let effective_request = request.clone();
         let observed_at = now_rfc3339();
-        let processes = process_evidence(&mut warnings);
+        let observed_processes = observed_process_snapshot(&mut warnings);
+        Ok(self.discover_inner(request, &observed_processes, warnings, observed_at))
+    }
+
+    /// Discover content-free records using caller-supplied host process observations.
+    ///
+    /// Never invokes `sysprims_proc::snapshot()`, even when `processes` is empty (`&[]`),
+    /// allowing polling daemons to reuse one host process table read without triggering
+    /// per-PID command-line argument collection (`KERN_PROCARGS2` on macOS).
+    ///
+    /// Liveness notes:
+    /// - `AgyDriver` still invokes `sysprims_proc::list_fds` for PIDs in `processes`
+    ///   identified as Agy processes so open `presence/<conversation-id>.lock` file
+    ///   descriptors bind live sessions without `argv`.
+    /// - `GrokSqliteDriver` binds active `SQLite` writer-lease PIDs using `name` or
+    ///   `executable_path` (including `.grok/runtime/.../node`) without `argv`.
+    /// - When a process in `processes` omits `command_line` (`None`, as distinct from
+    ///   an observed empty `Some(vec![])`) and a driver emits an unbound session whose
+    ///   liveness or fallback liveness required `argv`, that driver emits a content-free
+    ///   [`WarningCode::SourcePartiallyEnumerated`] diagnostic.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiscoveryRequestError::InvalidMaxSessions`] when `max_sessions` is
+    /// outside `1..=10000`.
+    pub fn discover_with_processes(
+        &self,
+        request: &DiscoveryRequest,
+        processes: &[ObservedProcess],
+    ) -> Result<DiscoveryReport, DiscoveryRequestError> {
+        if !(1..=10_000).contains(&request.max_sessions) {
+            return Err(DiscoveryRequestError::InvalidMaxSessions);
+        }
+        let observed_at = now_rfc3339();
+        Ok(self.discover_inner(request, processes, Vec::new(), observed_at))
+    }
+
+    fn discover_inner(
+        &self,
+        request: &DiscoveryRequest,
+        observed_processes: &[ObservedProcess],
+        mut warnings: Vec<DiscoveryWarning>,
+        observed_at: String,
+    ) -> DiscoveryReport {
+        let effective_request = request.clone();
+        let legacy_processes: Vec<ProcessEvidence> = observed_processes
+            .iter()
+            .map(ObservedProcess::to_legacy_evidence)
+            .collect();
 
         let mut descriptors = Vec::new();
         let mut sessions = BTreeMap::new();
@@ -554,10 +760,11 @@ impl DriverRegistry {
                 };
                 driver_request.max_sessions = budget;
             }
-            let context = DriverContext {
-                request: &driver_request,
-                processes: &processes,
-            };
+            let context = DriverContext::with_observed_processes(
+                &driver_request,
+                &legacy_processes,
+                observed_processes,
+            );
             descriptors.push(descriptor.clone());
             match driver.discover(&context) {
                 Ok(output) => {
@@ -594,7 +801,7 @@ impl DriverRegistry {
         }
         let (warnings, warnings_truncated) = cap_warnings(warnings, effective_request.max_sessions);
 
-        Ok(DiscoveryReport {
+        DiscoveryReport {
             contract: "crowprims/session-discovery-report/v0",
             sessions,
             drivers: descriptors,
@@ -602,7 +809,7 @@ impl DriverRegistry {
             observed_at,
             sessions_truncated,
             warnings_truncated,
-        })
+        }
     }
 
     /// Fetch one exact harness/session pair through [`discover`].
@@ -640,7 +847,11 @@ impl DriverRegistry {
 
         let mut warnings = Vec::new();
         let observed_at = now_rfc3339();
-        let processes = process_evidence(&mut warnings);
+        let observed_processes = observed_process_snapshot(&mut warnings);
+        let legacy_processes: Vec<ProcessEvidence> = observed_processes
+            .iter()
+            .map(ObservedProcess::to_legacy_evidence)
+            .collect();
         let mut descriptors = Vec::new();
         let mut matches = Vec::new();
         let mut inconclusive = Vec::new();
@@ -665,10 +876,11 @@ impl DriverRegistry {
             descriptors.push(descriptor.clone());
             let mut discovery_request = request.discovery.clone();
             discovery_request.max_sessions = budget;
-            let context = DriverContext {
-                request: &discovery_request,
-                processes: &processes,
-            };
+            let context = DriverContext::with_observed_processes(
+                &discovery_request,
+                &legacy_processes,
+                &observed_processes,
+            );
             let discovered = match driver.discover(&context) {
                 Ok(output) => output,
                 Err(error) => {
@@ -735,15 +947,21 @@ impl DriverRegistry {
     }
 }
 
-fn process_evidence(warnings: &mut Vec<DiscoveryWarning>) -> Vec<ProcessEvidence> {
+fn observed_process_snapshot(warnings: &mut Vec<DiscoveryWarning>) -> Vec<ObservedProcess> {
     match sysprims_proc::snapshot() {
         Ok(snapshot) => snapshot
             .processes
             .into_iter()
-            .map(|process| ProcessEvidence {
-                pid: process.pid,
-                name: process.name,
-                command_line: process.cmdline,
+            .map(|process| {
+                ObservedProcess::with_command_line(
+                    process.pid,
+                    process.name,
+                    process
+                        .exe_path
+                        .filter(|p| !p.is_empty())
+                        .map(PathBuf::from),
+                    process.cmdline,
+                )
             })
             .collect(),
         Err(error) => {
@@ -933,36 +1151,128 @@ pub(crate) fn parse_timestamp(value: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
 }
 
+fn path_basename_lower(raw: &str) -> String {
+    raw.rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(raw)
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn is_agy_token(raw: &str) -> bool {
+    let base = path_basename_lower(raw);
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    stem == "agy" || stem.starts_with("agy-")
+}
+
+pub(crate) fn is_grok_executable_str(raw: &str) -> bool {
+    let segments: Vec<&str> = raw
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let Some(last) = segments.last() else {
+        return false;
+    };
+    let lower = last.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stem.contains("grok") {
+        return true;
+    }
+    stem == "node"
+        && segments.windows(2).any(|pair| {
+            pair[0].eq_ignore_ascii_case(".grok") && pair[1].eq_ignore_ascii_case("runtime")
+        })
+}
+
+pub(crate) fn is_harness_process(harness: Harness, process: ProcessView<'_>) -> bool {
+    let exe_str = process.executable_path.map(path_string);
+    let arg0 = process
+        .command_line
+        .and_then(|argv| argv.first())
+        .map(String::as_str);
+    match harness {
+        Harness::Agy => {
+            is_agy_token(process.name)
+                || exe_str.as_deref().is_some_and(is_agy_token)
+                || arg0.is_some_and(is_agy_token)
+        }
+        Harness::Grok => {
+            process.name.to_ascii_lowercase().contains("grok")
+                || exe_str.as_deref().is_some_and(is_grok_executable_str)
+                || arg0.is_some_and(is_grok_executable_str)
+        }
+        Harness::ClaudeCode => {
+            let matches = |s: &str| path_basename_lower(s).contains("claude");
+            process.name.to_ascii_lowercase().contains("claude")
+                || exe_str.as_deref().is_some_and(matches)
+                || arg0.is_some_and(matches)
+        }
+        Harness::Codex => {
+            let matches = |s: &str| path_basename_lower(s).contains("codex");
+            process.name.to_ascii_lowercase().contains("codex")
+                || exe_str.as_deref().is_some_and(matches)
+                || arg0.is_some_and(matches)
+        }
+        Harness::OpenCode => {
+            let matches = |s: &str| path_basename_lower(s).contains("opencode");
+            process.name.to_ascii_lowercase().contains("opencode")
+                || exe_str.as_deref().is_some_and(matches)
+                || arg0.is_some_and(matches)
+        }
+    }
+}
+
+pub(crate) fn observed_pid_for_view(
+    harness: Harness,
+    session_id: &str,
+    process: ProcessView<'_>,
+) -> Option<u32> {
+    if process.pid == 0 || !is_harness_process(harness, process) {
+        return None;
+    }
+    let argv = process.command_line?;
+    argv.iter()
+        .any(|argument| {
+            argument == session_id
+                || argument
+                    .strip_prefix("--resume=")
+                    .is_some_and(|value| value == session_id)
+                || argument
+                    .strip_prefix("--session=")
+                    .is_some_and(|value| value == session_id)
+        })
+        .then_some(process.pid)
+}
+
+pub(crate) fn observed_pid_in_context(
+    harness: Harness,
+    session_id: &str,
+    context: &DriverContext<'_>,
+) -> Option<u32> {
+    if let Some(observed) = context.observed_processes {
+        observed
+            .iter()
+            .find_map(|process| observed_pid_for_view(harness, session_id, process.as_view()))
+    } else {
+        observed_pid(harness, session_id, context.processes)
+    }
+}
+
 pub(crate) fn observed_pid(
     harness: Harness,
     session_id: &str,
     processes: &[ProcessEvidence],
 ) -> Option<u32> {
     processes.iter().find_map(|process| {
-        let name = process.name.to_ascii_lowercase();
-        let harness_match = match harness {
-            Harness::Agy => name == "agy" || name.starts_with("agy-"),
-            Harness::ClaudeCode => name.contains("claude"),
-            Harness::Codex => name.contains("codex"),
-            Harness::Grok => name.contains("grok"),
-            Harness::OpenCode => name.contains("opencode"),
-        };
-        if !harness_match {
-            return None;
-        }
-        process
-            .command_line
-            .iter()
-            .any(|argument| {
-                argument == session_id
-                    || argument
-                        .strip_prefix("--resume=")
-                        .is_some_and(|value| value == session_id)
-                    || argument
-                        .strip_prefix("--session=")
-                        .is_some_and(|value| value == session_id)
-            })
-            .then_some(process.pid)
+        observed_pid_for_view(
+            harness,
+            session_id,
+            ProcessView {
+                pid: process.pid,
+                name: &process.name,
+                executable_path: None,
+                command_line: Some(&process.command_line),
+            },
+        )
     })
 }
 

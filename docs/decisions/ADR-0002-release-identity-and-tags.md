@@ -45,8 +45,8 @@ release is verified afterwards). It is adapted from the release tooling of
    `config/release/workspace-members.txt`; and its only git dependencies are
    the exact entries of `config/release/git-dependencies.txt` (crate,
    version, repository, tag), with every git source in `Cargo.lock` locked to
-   one of those repositories at that tag and its recorded commit. Today that
-   is `sysprims-proc` from 3leaps/sysprims `v0.2.1`.
+   one of those repositories at that tag and its recorded commit (currently
+   empty; all dependencies resolve from crates.io).
 4. **Explicit inputs.** The release tag comes only from
    `CROWPRIMS_RELEASE_TAG`; a bare `RELEASE_TAG` and the retired
    `CROWPRIMS_RELEASE_KEY` are refused by `make` from any origin, and no step
@@ -104,10 +104,11 @@ control:
   in `RELEASE_CHECKLIST.md`). Explicitly set empty or non-boolean values and
   `true` + `true` fail closed, and the resolved values are recorded in the
   pre-publication record and verified post-publish.
-- **Git dependency in the release source.** The template forbids every git
-  dependency. crowprims depends on `sysprims-proc` from git; the release
-  source check accepts it only as the exact allowlisted entry and lock
-  source described above.
+- **Git dependency allowlist gate (`config/release/git-dependencies.txt`).** The
+  release source check enforces `config/release/git-dependencies.txt` against
+  every manifest and `Cargo.lock` source. With `sysprims-proc` consumed from
+  crates.io, the allowlist is currently empty and `deny.toml` sets
+  `allow-git = []`.
 - **Shared OpenPGP pins committed in advance.** The template's one-time pin
   export writes all three pins. Here the OpenPGP export and subkey file are
   committed in advance, byte-identical to the other 3 Leaps prims, so the

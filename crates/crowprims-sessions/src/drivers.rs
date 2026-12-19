@@ -11,15 +11,15 @@ use crate::observation::{
 };
 use crate::recovery::{FailureCode, FailureOperation};
 use crate::{
-    cwd_contains, driver_warning, normalize_lexical, observed_pid, parse_timestamp, path_string,
-    Cancellation, Compatibility, DriverContext, DriverDescriptor, DriverError, DriverOutput,
-    DriverWarning, Harness, IdentityMarker, IdentityMatch, MetadataProvenance, SearchDriverOutput,
-    SearchLimits, SessionDriver, SessionProvenance, SessionRecord, SessionSource, SourceKind,
-    WarningCode, MAX_PATH_CHARS, MAX_SESSION_ID_CHARS, MAX_VERSION_CHARS, SESSION_RECORD_CONTRACT,
+    cwd_contains, driver_warning, normalize_lexical, observed_pid_in_context, parse_timestamp,
+    path_string, Cancellation, Compatibility, DriverContext, DriverDescriptor, DriverError,
+    DriverOutput, DriverWarning, Harness, IdentityMarker, IdentityMatch, MetadataProvenance,
+    SearchDriverOutput, SearchLimits, SessionDriver, SessionProvenance, SessionRecord,
+    SessionSource, SourceKind, WarningCode, MAX_PATH_CHARS, MAX_SESSION_ID_CHARS,
+    MAX_VERSION_CHARS, SESSION_RECORD_CONTRACT,
 };
 use crate::{RecoveryDriverContext, RecoveryDriverOutput, RecoveryFailure};
 use percent_encoding::percent_decode_str;
-use rsfulmen::pathfinder::{FindResult, PathMetadata};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -1288,7 +1288,7 @@ impl SessionDriver for ClaudeCodeDriver {
                 }
                 continue;
             }
-            let pid = observed_pid(Harness::ClaudeCode, &session_id, context.processes);
+            let pid = observed_pid_in_context(Harness::ClaudeCode, &session_id, context);
             let compatibility = claude_compatibility(metadata.version.as_deref());
             let working_directory_provenance = metadata
                 .cwd
@@ -1339,6 +1339,7 @@ impl SessionDriver for ClaudeCodeDriver {
             output.examined += 1;
             output.sessions.push(record);
         }
+        warn_if_argv_liveness_omitted(Harness::ClaudeCode, context, &mut output);
         Ok(output)
     }
 
@@ -1467,7 +1468,7 @@ impl SessionDriver for CodexDriver {
                         }
                         continue;
                     }
-                    let pid = observed_pid(Harness::Codex, &metadata.id, context.processes);
+                    let pid = observed_pid_in_context(Harness::Codex, &metadata.id, context);
                     let compatibility = match metadata.cli_version.as_deref() {
                         Some(version) if version.starts_with("0.151.") => Compatibility::Compatible,
                         Some(_) => Compatibility::UntestedVersion,
@@ -1562,6 +1563,7 @@ impl SessionDriver for CodexDriver {
                 }
             }
         }
+        warn_if_argv_liveness_omitted(Harness::Codex, context, &mut output);
         Ok(output)
     }
 
@@ -1763,7 +1765,7 @@ impl SessionDriver for GrokDriver {
                 ));
                 continue;
             }
-            let pid = observed_pid(Harness::Grok, &session_id, context.processes);
+            let pid = observed_pid_in_context(Harness::Grok, &session_id, context);
             let working_directory_provenance = working_directory
                 .as_ref()
                 .map(|_| MetadataProvenance::SourcePath);
@@ -1790,6 +1792,7 @@ impl SessionDriver for GrokDriver {
                 pid,
             });
         }
+        warn_if_argv_liveness_omitted(Harness::Grok, context, &mut output);
         Ok(output)
     }
 
@@ -1929,33 +1932,31 @@ impl SessionDriver for OpenCodeDriver {
                 break;
             }
             match row {
-                Ok(metadata) => {
-                    match opencode_session_record(metadata, &database, context.processes) {
-                        Ok(record) => {
-                            if has_cwd_filter {
-                                if !context.request.matches(&record) {
-                                    continue;
-                                }
-                                if output.sessions.len() >= context.request.max_sessions
-                                    || output.examined >= context.request.max_sessions
-                                {
-                                    output.truncated = true;
-                                    break;
-                                }
+                Ok(metadata) => match opencode_session_record(metadata, &database, context) {
+                    Ok(record) => {
+                        if has_cwd_filter {
+                            if !context.request.matches(&record) {
+                                continue;
                             }
-                            output.examined += 1;
-                            output.sessions.push(record);
-                        }
-                        Err(warning) => {
-                            if has_cwd_filter && output.examined >= context.request.max_sessions {
+                            if output.sessions.len() >= context.request.max_sessions
+                                || output.examined >= context.request.max_sessions
+                            {
                                 output.truncated = true;
                                 break;
                             }
-                            output.examined += 1;
-                            output.warnings.push(warning);
                         }
+                        output.examined += 1;
+                        output.sessions.push(record);
                     }
-                }
+                    Err(warning) => {
+                        if has_cwd_filter && output.examined >= context.request.max_sessions {
+                            output.truncated = true;
+                            break;
+                        }
+                        output.examined += 1;
+                        output.warnings.push(warning);
+                    }
+                },
                 // Row-decode failures name the position, never row content.
                 Err(error) => {
                     if has_cwd_filter && output.examined >= context.request.max_sessions {
@@ -1979,6 +1980,7 @@ impl SessionDriver for OpenCodeDriver {
                 path: database.clone(),
                 source,
             })?;
+        warn_if_argv_liveness_omitted(Harness::OpenCode, context, &mut output);
         Ok(output)
     }
 
@@ -2268,8 +2270,36 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+struct WalkedFile {
+    source_path: PathBuf,
+    metadata: WalkedFileMetadata,
+}
+
+struct WalkedFileMetadata {
+    size: u64,
+    modified: Option<String>,
+}
+
+fn warn_if_argv_liveness_omitted(
+    harness: Harness,
+    context: &DriverContext<'_>,
+    output: &mut DriverOutput,
+) {
+    if context.has_omitted_command_line(harness)
+        && output
+            .sessions
+            .iter()
+            .any(|record| !record.observed_live && context.request.matches(record))
+    {
+        output.warnings.push(driver_warning(
+            WarningCode::SourcePartiallyEnumerated,
+            "process command line omitted; argv session liveness was not evaluated".to_owned(),
+        ));
+    }
+}
+
 struct DiscoveredFiles {
-    files: Vec<FindResult>,
+    files: Vec<WalkedFile>,
     walk_warnings: Vec<DriverWarning>,
     /// False when the walk stopped at the caller bound instead of
     /// exhausting the tree: more candidates may exist unexamined.
@@ -2364,7 +2394,7 @@ struct WalkWarning {
 }
 
 struct BoundedWalk {
-    files: Vec<FindResult>,
+    files: Vec<WalkedFile>,
     warnings: Vec<WalkWarning>,
     complete: bool,
 }
@@ -2537,7 +2567,7 @@ fn collect_match(
     modified_since: Option<OffsetDateTime>,
     warnings: &mut Vec<WalkWarning>,
     warning_cap: usize,
-) -> Option<FindResult> {
+) -> Option<WalkedFile> {
     let rel_path = match abs_path.strip_prefix(canonical_root) {
         Ok(relative) => relative.to_path_buf(),
         Err(_) => return None,
@@ -2595,16 +2625,11 @@ fn collect_match(
             return None;
         }
     }
-    Some(FindResult {
+    Some(WalkedFile {
         source_path: abs_path,
-        relative_path: rel_path,
-        loader_type: "local".to_owned(),
-        metadata: PathMetadata {
+        metadata: WalkedFileMetadata {
             size: metadata.len(),
             modified,
-            checksum: None,
-            checksum_algorithm: None,
-            checksum_error: None,
         },
     })
 }
@@ -3211,7 +3236,7 @@ struct OpenCodeMetadata {
 fn opencode_session_record(
     metadata: OpenCodeMetadata,
     database: &Path,
-    processes: &[crate::ProcessEvidence],
+    context: &DriverContext<'_>,
 ) -> Result<SessionRecord, DriverWarning> {
     if let Some(reason) = invalid_record_metadata(
         &metadata.id,
@@ -3224,7 +3249,7 @@ fn opencode_session_record(
             format!("skipped OpenCode session with out-of-contract metadata: {reason}"),
         ));
     }
-    let pid = observed_pid(Harness::OpenCode, &metadata.id, processes);
+    let pid = observed_pid_in_context(Harness::OpenCode, &metadata.id, context);
     let compatibility = if metadata.version.starts_with("1.18.") {
         Compatibility::Compatible
     } else {
