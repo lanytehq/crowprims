@@ -37,6 +37,7 @@ The operation does not append a second guessed home layout:
 
 | Harness | Root kind | Current home-relative store | Members below the root |
 | --- | --- | --- | --- |
+| Agy | directory or regular SQLite file | `.gemini/antigravity-cli` / `conversation_summaries.db` | Directory root: `conversation_summaries` top-level rows (`nesting_depth == 0`) + `conversations/<conversation-id>.db`; regular SQLite file root: `conversation_summaries` top-level rows in that single file only (no sibling `conversations/` traversal) |
 | Claude Code | directory | `.claude/projects` | `<encoded-cwd>/<session-id>.jsonl`; skip `subagents/` |
 | Codex | directory | `.codex/sessions` | `YYYY/MM/DD/rollout-*.jsonl` |
 | Grok | directory or regular SQLite file | `.grok` / `.grok/agent-host` / `.grok/sessions` / `data.sqlite` | Directory root: 2.x `data.sqlite` `ItemTable` + `sessions/<session-id>/session.sqlite` (and/or 1.x `<percent-encoded-cwd>/<session-id>/summary.json` under `.grok`); regular SQLite file root: `ItemTable` rows in that single file only (no sibling `sessions/` traversal) |
@@ -78,7 +79,7 @@ Each selected harness receives an equal share of exactly four examination
 limits: `max_entries`, `max_metadata_reads`, `max_candidates`, and
 `max_metadata_bytes`. Use integer division, with the remainder assigned in
 canonical harness order
-(`claude-code`, `codex`, `grok`, `opencode`). Within one harness, registered
+(`agy`, `claude-code`, `codex`, `grok`, `opencode`). Within one harness, registered
 drivers applicable to the supplied root split its share equally, with the
 remainder assigned by descending priority then ascending driver ID (when all
 drivers of a harness decline applicability, all remain selected so missing or
@@ -131,8 +132,14 @@ silently truncated.
 Counters are per driver, nonnegative, and never warning-capped.
 `entries_visited` counts each directory entry inspected, including directories,
 excluded entries, and duplicates.
-`metadata_reads` counts attempted filesystem metadata or SQLite row reads,
-including failures. `candidates_examined` counts candidate session records
+`metadata_reads` counts attempted filesystem metadata or SQLite candidate
+metadata reads, including failures; in compound SQLite stores that pair an
+index row with a per-session SQLite database for the same `session_id` (Grok
+2.x `data.sqlite` + `sessions/<id>/session.sqlite`, Agy
+`conversation_summaries.db` + inline `conversations/<id>.db` fallback), one
+candidate read unit covers the index row plus at most one per-session SQLite
+metadata read for that same candidate while every byte read from both sources
+debits `metadata_bytes_read`. `candidates_examined` counts candidate session records
 whose metadata inspection began, before filters. `accepted_candidates` counts
 records passing filters, including duplicate observations. `returned_count`
 counts final report rows attributed to that driver after the output cap.

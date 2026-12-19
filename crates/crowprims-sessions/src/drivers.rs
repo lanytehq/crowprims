@@ -1,5 +1,7 @@
+mod agy;
 mod grok_sqlite;
 
+pub use agy::AgyDriver;
 use grok_sqlite::is_direct_grok_sqlite_dir;
 pub use grok_sqlite::GrokSqliteDriver;
 
@@ -181,7 +183,7 @@ fn recovery_files(
             }
             Harness::Codex => path.extension().is_some_and(|ext| ext == "jsonl"),
             Harness::Grok => path.file_name().is_some_and(|name| name == "summary.json"),
-            Harness::OpenCode => false,
+            Harness::Agy | Harness::OpenCode => false,
         };
         if !matches {
             continue;
@@ -498,7 +500,7 @@ fn recovery_files(
                     pid: None,
                 }
             }
-            Harness::OpenCode => unreachable!(),
+            Harness::Agy | Harness::OpenCode => unreachable!(),
         };
         if !recovery_record(&mut output, context, record, sink) {
             return output;
@@ -3632,9 +3634,10 @@ mod tests {
             .discover(&DiscoveryRequest::new(home.path().to_path_buf()))
             .unwrap();
         assert!(report.sessions.is_empty());
-        assert_eq!(report.drivers.len(), 5);
+        assert_eq!(report.drivers.len(), 6);
         for id in [
             "grok-sqlite-v1",
+            "agy-sqlite-v1",
             "claude-code-jsonl-v1",
             "codex-session-meta-v1",
             "grok-session-directory-v1",

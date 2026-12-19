@@ -508,7 +508,7 @@ impl RecoveryCensusRequest {
         let selected = self.harnesses.iter().copied().collect::<BTreeSet<_>>();
         if selected.is_empty()
             || selected.len() != self.harnesses.len()
-            || selected.len() > 4
+            || selected.len() > 5
             || selected.len() != self.source_roots.len()
             || !selected.iter().all(|h| self.source_roots.contains_key(h))
         {

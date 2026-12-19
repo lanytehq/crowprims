@@ -71,6 +71,26 @@ fn discovers_each_supported_harness_without_reading_transcript_content() {
         .unwrap();
     drop(connection);
 
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_root).unwrap();
+    let agy_conn = Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
+    agy_conn
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                workspace_uris TEXT NOT NULL,
+                last_modified_time DATETIME NOT NULL,
+                nesting_depth INTEGER NOT NULL DEFAULT 0,
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                raw_summary BLOB
+            );
+            INSERT INTO conversation_summaries VALUES (
+                'agy-session', '[\"file:///work/agy\"]', '2026-08-30 11:00:00+00:00', 0, '', NULL
+            );",
+        )
+        .unwrap();
+    drop(agy_conn);
+
     let report = DriverRegistry::with_default_drivers()
         .discover(&DiscoveryRequest::new(home.path().to_path_buf()))
         .unwrap();
@@ -82,6 +102,7 @@ fn discovers_each_supported_harness_without_reading_transcript_content() {
     assert_eq!(
         found,
         BTreeSet::from([
+            Harness::Agy,
             Harness::ClaudeCode,
             Harness::Codex,
             Harness::Grok,
@@ -725,15 +746,16 @@ fn symlinked_opencode_database_is_refused() {
 }
 
 #[test]
-fn missing_source_roots_warn_source_missing_on_all_four_drivers() {
+fn missing_source_roots_warn_source_missing_on_all_default_drivers() {
     let home = FixtureHome::new().unwrap();
     let report = DriverRegistry::with_default_drivers()
         .discover(&DiscoveryRequest::new(home.path().to_path_buf()))
         .unwrap();
     assert!(report.sessions.is_empty());
-    assert_eq!(report.drivers.len(), 5);
+    assert_eq!(report.drivers.len(), 6);
     for id in [
         "grok-sqlite-v1",
+        "agy-sqlite-v1",
         "claude-code-jsonl-v1",
         "codex-session-meta-v1",
         "grok-session-directory-v1",
@@ -1679,6 +1701,38 @@ fn filter_pushdown_prevents_large_historical_stores_from_starving_later_drivers(
     .unwrap();
     drop(c_oc);
 
+    // Agy matching session (+ 50 non-matching sessions in conversation_summaries.db).
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_root).unwrap();
+    let c_agy = Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
+    c_agy
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                workspace_uris TEXT NOT NULL,
+                last_modified_time DATETIME NOT NULL,
+                nesting_depth INTEGER NOT NULL DEFAULT 0,
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                raw_summary BLOB
+            );",
+        )
+        .unwrap();
+    for i in 0..50 {
+        c_agy
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, '[\"file:///other/agy\"]', '2026-12-16 10:00:00+00:00', 0, '', NULL)",
+                [format!("agy-noise-{i:03}")],
+            )
+            .unwrap();
+    }
+    c_agy
+        .execute(
+            "INSERT INTO conversation_summaries VALUES ('agy-hit', '[\"file:///work/3leaps\"]', '2026-12-18 12:00:00+00:00', 0, '', NULL)",
+            [],
+        )
+        .unwrap();
+    drop(c_agy);
+
     let mut request = DiscoveryRequest::new(home.path().to_path_buf());
     request.working_directory = Some("/work/3leaps".into());
     request.modified_since =
@@ -1701,7 +1755,13 @@ fn filter_pushdown_prevents_large_historical_stores_from_starving_later_drivers(
         .collect();
     assert_eq!(
         ids,
-        BTreeSet::from(["claude-hit", "codex-hit", "grok2-hit", "opencode-hit"])
+        BTreeSet::from([
+            "agy-hit",
+            "claude-hit",
+            "codex-hit",
+            "grok2-hit",
+            "opencode-hit",
+        ])
     );
     assert_discovery_report_schema_valid(&report);
 }
@@ -1921,4 +1981,348 @@ fn wal_newer_than_base_db_satisfies_modified_since() {
     assert_eq!(report.sessions.len(), 1);
     assert_eq!(report.sessions[0].session_id, "wal-fresh");
     drop(writer);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn agy_fallback_conversation_db_search_and_symlink_refusal_work_end_to_end() {
+    let home = FixtureHome::new().unwrap();
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    let conv_dir = agy_root.join("conversations");
+    fs::create_dir_all(&conv_dir).unwrap();
+
+    // Build a CortexTrajectoryMetadata protobuf in conversations/agy-fb-1.db:
+    // field 2 (Timestamp created_at: field 1 = 1788084000), field 7 (workspace_uris = "file:///work/agy-fb").
+    let mut ts_msg = Vec::new();
+    ts_msg.push(0x08); // field 1, varint
+    let mut sec = 1_788_084_000_u64;
+    loop {
+        let mut b = u8::try_from(sec & 0x7f).unwrap();
+        sec >>= 7;
+        if sec != 0 {
+            b |= 0x80;
+        }
+        ts_msg.push(b);
+        if sec == 0 {
+            break;
+        }
+    }
+    let uri = b"file:///work/agy-fb";
+    let mut meta_blob = Vec::new();
+    meta_blob.push((2 << 3) | 2);
+    meta_blob.push(u8::try_from(ts_msg.len()).unwrap());
+    meta_blob.extend_from_slice(&ts_msg);
+    meta_blob.push((7 << 3) | 2);
+    meta_blob.push(u8::try_from(uri.len()).unwrap());
+    meta_blob.extend_from_slice(uri);
+
+    let conv_db = conv_dir.join("agy-fb-1.db");
+    let conn = Connection::open(&conv_db).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+         CREATE TABLE steps (step_index INTEGER PRIMARY KEY, step_payload BLOB);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+        rusqlite::params![meta_blob],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps VALUES (1, ?1)",
+        rusqlite::params![b"prefix AGY_EXACT_ROLE=agy-worker suffix".as_slice()],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Also create a subagent conversation DB (field 17 nesting_depth = 1, wire tag 136 -> [0x88, 0x01]) that must be excluded.
+    let mut sub_blob = meta_blob.clone();
+    sub_blob.extend_from_slice(&[0x88, 0x01, 0x01]);
+    let sub_conn = Connection::open(conv_dir.join("agy-sub-1.db")).unwrap();
+    sub_conn
+        .execute_batch("CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);")
+        .unwrap();
+    sub_conn
+        .execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+            rusqlite::params![sub_blob],
+        )
+        .unwrap();
+    drop(sub_conn);
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::Agy);
+    request.working_directory = Some(PathBuf::from("/work"));
+    let registry = DriverRegistry::with_default_drivers();
+    let report = registry.discover(&request).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].session_id, "agy-fb-1");
+    assert_eq!(
+        report.sessions[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/work/agy-fb"))
+    );
+    assert_eq!(
+        report.sessions[0].created_at.as_deref(),
+        Some("2026-08-30T10:00:00Z")
+    );
+    assert_discovery_report_schema_valid(&report);
+
+    let search = registry
+        .search_exact(&IdentitySearchRequest {
+            discovery: request.clone(),
+            markers: vec![IdentityMarker {
+                label: "agy-role".to_owned(),
+                exact: "AGY_EXACT_ROLE=agy-worker".to_owned(),
+            }],
+            limits: SearchLimits::default(),
+        })
+        .unwrap();
+    assert_eq!(search.matches.len(), 1);
+    assert_eq!(search.matches[0].marker_labels, vec!["agy-role".to_owned()]);
+    let search_json = serde_json::to_string(&search).unwrap();
+    assert!(!search_json.contains("AGY_EXACT_ROLE="));
+
+    #[cfg(unix)]
+    {
+        // Replace conversations/ with a symlink to an external directory and verify refusal.
+        let outside = home.path().join("outside-agy-convs");
+        fs::rename(&conv_dir, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &conv_dir).unwrap();
+        let refused_search = registry
+            .search_exact(&IdentitySearchRequest {
+                discovery: DiscoveryRequest {
+                    harnesses: BTreeSet::from([Harness::Agy]),
+                    ..DiscoveryRequest::new(home.path().to_path_buf())
+                },
+                markers: vec![IdentityMarker {
+                    label: "agy-role".to_owned(),
+                    exact: "AGY_EXACT_ROLE=agy-worker".to_owned(),
+                }],
+                limits: SearchLimits::default(),
+            })
+            .unwrap();
+        assert!(refused_search.matches.is_empty());
+        assert!(refused_search
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::SourceRefusedUnsafe));
+    }
+}
+
+#[test]
+fn agy_invalid_timestamp_and_subagent_rows_are_not_resurrected_by_conversation_db_fallback() {
+    use rusqlite::Connection;
+
+    let home = FixtureHome::new().unwrap();
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    let conv_dir = agy_root.join("conversations");
+    fs::create_dir_all(&conv_dir).unwrap();
+
+    let sum_db = agy_root.join("conversation_summaries.db");
+    let conn = Connection::open(&sum_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+             conversation_id TEXT PRIMARY KEY,
+             workspace_uris TEXT NOT NULL,
+             last_modified_time DATETIME NOT NULL,
+             nesting_depth INTEGER NOT NULL DEFAULT 0,
+             parent_conversation_id TEXT NOT NULL DEFAULT '',
+             raw_summary BLOB
+         );
+         INSERT INTO conversation_summaries VALUES
+             ('agy-good', '[\"file:///work/agy\"]', '2026-08-30 11:00:00+00:00', 0, '', NULL),
+             ('agy-bad-ts', '[\"file:///work/agy\"]', 'not-a-timestamp', 0, '', NULL),
+             ('agy-sub-orphan-meta', '[\"file:///work/agy\"]', '2026-08-30 11:05:00+00:00', 1, 'agy-good', NULL);",
+    )
+    .unwrap();
+    drop(conn);
+
+    // Create sibling conversation DBs for both excluded rows (including one without trajectory_metadata_blob).
+    for id in ["agy-bad-ts", "agy-sub-orphan-meta"] {
+        let cdb = Connection::open(conv_dir.join(format!("{id}.db"))).unwrap();
+        cdb.execute_batch(
+            "CREATE TABLE steps (step_index INTEGER PRIMARY KEY, step_payload BLOB);",
+        )
+        .unwrap();
+        drop(cdb);
+    }
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::Agy);
+    let registry = DriverRegistry::with_default_drivers();
+
+    let list_report = registry.discover(&request).unwrap();
+    assert_eq!(list_report.sessions.len(), 1);
+    assert_eq!(list_report.sessions[0].session_id, "agy-good");
+    assert!(list_report
+        .warnings
+        .iter()
+        .any(|w| w.code == WarningCode::RecordExcludedInvalidTimestamp));
+    assert_discovery_report_schema_valid(&list_report);
+
+    let get_bad_ts = registry.get(&request, Harness::Agy, "agy-bad-ts").unwrap();
+    assert!(
+        get_bad_ts.sessions.is_empty(),
+        "get must not resurrect invalid-timestamp summary row: {:?}",
+        get_bad_ts.sessions
+    );
+    assert!(get_bad_ts
+        .warnings
+        .iter()
+        .any(|w| w.code == WarningCode::RecordExcludedInvalidTimestamp));
+
+    let get_sub = registry
+        .get(&request, Harness::Agy, "agy-sub-orphan-meta")
+        .unwrap();
+    assert!(
+        get_sub.sessions.is_empty(),
+        "get must not resurrect summary-confirmed subagent lacking trajectory_metadata_blob: {:?}",
+        get_sub.sessions
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn agy_malformed_summary_rows_recover_verified_conversation_dbs_but_refuse_unverified_resurrection()
+{
+    use rusqlite::Connection;
+
+    let home = FixtureHome::new().unwrap();
+    let agy_root = home.path().join(".gemini/antigravity-cli");
+    let conv_dir = agy_root.join("conversations");
+    fs::create_dir_all(&conv_dir).unwrap();
+
+    let sum_db = agy_root.join("conversation_summaries.db");
+    let conn = Connection::open(&sum_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+             conversation_id TEXT PRIMARY KEY,
+             workspace_uris TEXT NOT NULL,
+             last_modified_time DATETIME NOT NULL,
+             nesting_depth,
+             parent_conversation_id TEXT NOT NULL DEFAULT '',
+             raw_summary BLOB
+         );
+         INSERT INTO conversation_summaries VALUES
+             ('agy-warn-valid-db', 'not-json', '2026-08-30 11:00:00+00:00', 0, '', NULL),
+             ('agy-bad-depth-no-meta', '[\"file:///work/agy\"]', '2026-08-30 11:05:00+00:00', 'not-an-int', '', NULL);",
+    )
+    .unwrap();
+    drop(conn);
+
+    // 1) `agy-warn-valid-db` has a valid top-level trajectory_metadata_blob -> recoverable via fallback!
+    let mut ts_msg = Vec::new();
+    let mut sec = 1_788_084_000_u64;
+    ts_msg.push(1 << 3);
+    loop {
+        let mut b = u8::try_from(sec & 0x7f).unwrap();
+        sec >>= 7;
+        if sec != 0 {
+            b |= 0x80;
+        }
+        ts_msg.push(b);
+        if sec == 0 {
+            break;
+        }
+    }
+    let uri = b"file:///work/agy-recovered";
+    let mut meta_blob = Vec::new();
+    meta_blob.push((2 << 3) | 2);
+    meta_blob.push(u8::try_from(ts_msg.len()).unwrap());
+    meta_blob.extend_from_slice(&ts_msg);
+    meta_blob.push((7 << 3) | 2);
+    meta_blob.push(u8::try_from(uri.len()).unwrap());
+    meta_blob.extend_from_slice(uri);
+
+    let valid_cdb = Connection::open(conv_dir.join("agy-warn-valid-db.db")).unwrap();
+    valid_cdb
+        .execute_batch("CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);")
+        .unwrap();
+    valid_cdb
+        .execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+            rusqlite::params![meta_blob],
+        )
+        .unwrap();
+    drop(valid_cdb);
+
+    // 2) `agy-bad-depth-no-meta` has NO trajectory_metadata_blob -> must NOT be resurrected as top-level!
+    let unverified_cdb = Connection::open(conv_dir.join("agy-bad-depth-no-meta.db")).unwrap();
+    unverified_cdb
+        .execute_batch("CREATE TABLE steps (step_index INTEGER PRIMARY KEY, step_payload BLOB);")
+        .unwrap();
+    drop(unverified_cdb);
+
+    let mut request = DiscoveryRequest::new(home.path().to_path_buf());
+    request.harnesses.insert(Harness::Agy);
+    let registry = DriverRegistry::with_default_drivers();
+
+    let list_report = registry.discover(&request).unwrap();
+    assert_eq!(list_report.sessions.len(), 1);
+    assert_eq!(list_report.sessions[0].session_id, "agy-warn-valid-db");
+    assert_eq!(
+        list_report.sessions[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/work/agy-recovered"))
+    );
+    assert!(
+        list_report
+            .warnings
+            .iter()
+            .filter(|w| w.code == WarningCode::SourceUnreadable)
+            .count()
+            >= 2
+    );
+    assert_discovery_report_schema_valid(&list_report);
+
+    let get_recovered = registry
+        .get(&request, Harness::Agy, "agy-warn-valid-db")
+        .unwrap();
+    assert_eq!(get_recovered.sessions.len(), 1);
+    assert_eq!(get_recovered.sessions[0].session_id, "agy-warn-valid-db");
+
+    let get_refused = registry
+        .get(&request, Harness::Agy, "agy-bad-depth-no-meta")
+        .unwrap();
+    assert!(
+        get_refused.sessions.is_empty(),
+        "must not resurrect column-type-failed summary row when conversation DB lacks trajectory_metadata_blob"
+    );
+
+    // One-slot bound (`max_sessions = 1`): when a store contains only one warned summary row
+    // with a verified sibling conversation DB, `list` still recovers that session without truncating!
+    let single_home = FixtureHome::new().unwrap();
+    let single_agy = single_home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(single_agy.join("conversations")).unwrap();
+    let single_sum = Connection::open(single_agy.join("conversation_summaries.db")).unwrap();
+    single_sum
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 workspace_uris TEXT NOT NULL,
+                 last_modified_time DATETIME NOT NULL,
+                 nesting_depth INTEGER NOT NULL DEFAULT 0,
+                 parent_conversation_id TEXT NOT NULL DEFAULT '',
+                 raw_summary BLOB
+             );
+             INSERT INTO conversation_summaries VALUES
+                 ('agy-warn-one-slot', 'not-json', '2026-08-30 11:00:00+00:00', 0, '', NULL);",
+        )
+        .unwrap();
+    drop(single_sum);
+    fs::copy(
+        conv_dir.join("agy-warn-valid-db.db"),
+        single_agy.join("conversations/agy-warn-one-slot.db"),
+    )
+    .unwrap();
+
+    let mut one_slot_req = DiscoveryRequest::new(single_home.path().to_path_buf());
+    one_slot_req.harnesses.insert(Harness::Agy);
+    one_slot_req.max_sessions = 1;
+    let one_slot_report = registry.discover(&one_slot_req).unwrap();
+    assert_eq!(one_slot_report.sessions.len(), 1);
+    assert_eq!(one_slot_report.sessions[0].session_id, "agy-warn-one-slot");
+    assert!(!one_slot_report.sessions_truncated);
+    assert_discovery_report_schema_valid(&one_slot_report);
 }

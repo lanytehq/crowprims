@@ -27,7 +27,7 @@
         ],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
-          "harness": { "enum": ["claude-code", "codex", "grok", "opencode"] },
+          "harness": { "enum": ["agy", "claude-code", "codex", "grok", "opencode"] },
           "driver_version": { "type": "string", "minLength": 1, "maxLength": 128 },
           "source_format": { "type": "string", "minLength": 1, "maxLength": 512 },
           "tested_harness_versions": { "type": "string", "minLength": 1, "maxLength": 256 },
