@@ -1,0 +1,137 @@
+# DDR-0004: Separate Opt-In Crate for Normalized Session Transcripts and Text Search
+
+Status: Proposed (2026-12-21)
+
+## Context
+
+`crowprims-sessions` (`DDR-0001`, `DDR-0002`, `DDR-0003`) provides content-free
+discovery, targeted observation, exact-marker identity checks, and budgeted
+recovery census across local coding-harness stores. Background telemetry daemons
+depend on `crowprims-sessions` precisely because its public types and reports
+never emit prompt text, assistant turns, generated titles, or source excerpts.
+
+Interactive operator tools (such as on-demand session viewers and CLI diagnostic
+commands) also need to render normalized conversation turns for a known
+`(Harness, session_id)` and perform bounded, case-insensitive human keyword or
+phrase search across local active and inactive sessions. Adding content-bearing
+types or widenings to `crowprims-sessions` would violate its content-free
+charter and pull transcript-parsing code into background census consumers.
+
+## Decision
+
+### 1. One-Way Crate Graph and Helper Extraction
+
+1. **`crates/crowprims-store` (internal content-free admission primitives):**
+   - Low-level, format-agnostic read-only filesystem and `SQLite` admission
+     helpers (`open_readonly_wal_sqlite`, `open_readonly_wal_sqlite_with_timeout`,
+     `open_regular_nofollow`, `open_nofollow_raw`, `ensure_regular_nofollow`,
+     `path_has_symlink`, `is_symlink_or_reparse_point`, `table_exists`, and
+     `is_safe_session_segment`) live in `crowprims-store`.
+   - Because `crowprims-store` enters the transitive dependency tree of every
+     `crowprims-sessions` consumer (including background daemons), it must
+     remain permanently content-free, format-agnostic, stateless, and free of
+     transcript or Unicode text-search dependencies.
+2. **`crates/crowprims-sessions` and `crates/crowprims` (content-free charter preserved):**
+   - `crowprims-sessions` public types and `schemas/crowprims/v0/` remain 100%
+     content-free and unwidened.
+   - Neither `crowprims-sessions` nor the root `crowprims` facade depends on or
+     re-exports `crowprims-transcripts`.
+3. **`crates/crowprims-transcripts` (opt-in content-bearing reader and search):**
+   - Depends one-way on `crowprims-sessions` and `crowprims-store` (never the
+     reverse).
+   - **Stateless by charter:** performs bounded on-demand reads and scans only,
+     writing zero persisted index files, zero FTS sidecars, zero cache files,
+     and zero `-wal`/`-shm` sidecars on cleanly closed `SQLite` databases.
+   - **Caller input boundary:** accepts `(home_or_source_root, Harness, session_id)`
+     admitted under `DDR-0002` store-root rules — never an arbitrary
+     caller-supplied transcript file path.
+
+### 2. Explicit Per-Harness File, Table, and Key Allowlists
+
+`crowprims-transcripts` opens only the following read-only store surfaces after
+validating `session_id` as a safe single path segment and verifying no-symlink
+ancestors plus `O_NOFOLLOW` leaf opens:
+
+1. **Agy (`.gemini/antigravity-cli/`):**
+   - Opens **only** `conversation_summaries.db` (read-only `SQLite`, reading
+     `conversation_summaries.title` for `COALESCE(nesting_depth, 0) = 0`) and
+     `brain/<validated_id>/.system_generated/logs/transcript.jsonl`.
+   - Keeps `conversations/<id>.db`,
+     `brain/<id>/.system_generated/logs/transcript_full.jsonl`,
+     `antigravity-oauth-token-unified`, `daemon/cli_*.json`, `history.jsonl`,
+     `settings.json`, and `conversations_fts*` closed.
+   - When `transcript.jsonl` is absent on disk, returns
+     `transcript_status: "transcript_unavailable"`.
+2. **OpenCode (`.local/share/opencode/opencode.db`):**
+   - Executes parameterized `SELECT` queries **only** against
+     `{session_v2, session_message, session_part, session, message, part}`, and
+     queries `sqlite_master` **only** with
+     `WHERE type = 'table' AND name IN ('session_v2', 'session_message', 'session_part', 'session', 'message', 'part')`
+     to check existence of those six table names.
+   - Never queries `credential`, `env_secret`, `account`, `control_account`, or
+     any other table, and never scans raw `opencode.db` bytes.
+   - Excludes `system` and prompt-scaffolding rows from emitted dialogue turns
+     and `search_text`.
+3. **Grok 2.x (`.grok/agent-host/`):**
+   - Opens **only** `sessions/<validated_id>/session.sqlite` (never opening
+     `agent-host/data.sqlite` in `crowprims-transcripts`).
+   - Queries `ItemTable` **only** for exact keys
+     `{'agentHost:sessionManifest', 'agentHost:listingProjection', 'agentHost:turnModel'}`
+     and `cursorDiskKV` **only** for `agentKv:blob:<latestRootBlobIdHex>`
+     (`manifestVersion == 1`, repeated wire field `1` exact 32-byte SHA-256
+     hashes) and those exact field-1 child keys.
+   - Skips `role == "system"` prompt-scaffolding blobs and fails closed to
+     `transcript_status: "transcript_unavailable"` on any unverified manifest
+     version, wire layout, or non-JSON child blob.
+4. **Grok 1.x (`.grok/sessions/`):**
+   - Opens **only** `<percent_encoded_cwd>/<validated_id>/summary.json` and
+     `chat_history.jsonl` (skipping `type == "system"` rows; keeping
+     `system_prompt.txt`, `prompt_context.json`, `tool_definitions.json`, and
+     lock files closed; returning `transcript_unavailable` when
+     `chat_history.jsonl` is absent).
+5. **Claude Code (`.claude/projects/`):**
+   - Opens **only** `<encoded_cwd>/<validated_id>.jsonl`, excluding
+     `**/subagents/**` and all files outside `projects/`.
+6. **Codex (`.codex/sessions/`):**
+   - Opens **only** `YYYY/MM/DD/rollout-*-<validated_id>.jsonl`, accepted only
+     after verifying line-1 `session_meta.payload.id == session_id` (keeping
+     `auth.json`, `config.toml`, `history.jsonl`, and `SQLite` caches closed).
+
+### 3. Sequence Identifiers, Cursors, Text Matching, and Safe Defaults
+
+- **IEEE-754-safe `seq`:** Every emitted `TranscriptItem.seq` (`0 <= seq <= 9007199254740991`,
+  `2^53 - 1`) is unique and strictly increasing within a session, encoded as
+  `(primary_pos << 12) | sub_item_ordinal` (`sub_item_ordinal < 4096`; lines or
+  messages exceeding 4,096 blocks truncate at 4,096 with `page_truncated: true`
+  and never wrap).
+- **Untrusted path-free cursors and `Tail` scan bound:** Opaque cursors carry
+  structured position and digest anchors only (never filesystem paths) and bind
+  `(driver, session_id)`. Driver or session mismatches, or out-of-range fields
+  (`seq > 9007199254740991`, `sub_item_ordinal >= 4096`, or
+  `target_seq > 9007199254740991`), are refused before any seek
+  (`InvalidCursor` / `InvalidRequest`); truncated, rewritten, or non-line-start
+  JSONL offsets return `transcript_status: "stale_cursor"` rather than
+  restarting silently. JSONL `Tail` scans backward from `EOF` in `64 KiB` chunks
+  up to `max_source_scan_bytes` aligned strictly to line starts (`offset == 0`
+  or preceded by `b'\n'`), setting `page_truncated: true` when clipped before
+  `last_n`.
+- **Zero-fork candidate selection and Unicode `18.0.0` matching:**
+  `search_text` delegates candidate selection and empty-query browse directly to
+  `crowprims-sessions`, normalizes text with Unicode `18.0.0` NFC
+  (`icu_normalizer 2.4.0`, runtime dependency of `crowprims-transcripts` only)
+  followed by Unicode `18.0.0` Simple Case Folding (`CaseFolding.txt` statuses
+  `C` + `S`), reports per-harness coverage counts, and defaults both
+  `include_snippets` and `include_tool_payloads` to `false`.
+- **Untrusted text handling:** JSON turn text fields are untrusted store text
+  bounded by `max_item_text_bytes`; `title`, `snippet`, and all fields rendered
+  by human CLI output strip ANSI escapes, control characters, and Unicode BiDi
+  format controls.
+
+## Consequences
+
+- `crowprims-sessions` consumers keep a strictly content-free dependency and
+  data surface.
+- UI and CLI tools share one read-only, schema-validated 5-harness transcript
+  and text-search implementation under explicit file, table, and key allowlists.
+- Unverified store variants degrade deterministically to
+  `transcript_unavailable` rather than guessing binary layouts.

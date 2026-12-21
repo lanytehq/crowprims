@@ -291,6 +291,8 @@ dependencies = [
 name = "crowprims-testkit"
 version = "0.5.0"
 dependencies = [
+ "jsonschema",
+ "serde_json",
  "tempfile",
 ]
 
