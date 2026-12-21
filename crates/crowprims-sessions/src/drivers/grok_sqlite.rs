@@ -1369,6 +1369,28 @@ fn recovery_grok_index_db(
     true
 }
 
+fn regular_file_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if crowprims_store::is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        return None;
+    }
+    meta.modified().ok()
+}
+
+fn candidate_grok_sqlite_mtime(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> Option<std::time::SystemTime> {
+    let subdir = sessions_dir.join(session_id);
+    let sub_meta = fs::symlink_metadata(&subdir).ok()?;
+    if crowprims_store::is_symlink_or_reparse_point(&sub_meta) || !sub_meta.is_dir() {
+        return None;
+    }
+    let db_mtime = regular_file_mtime(&subdir.join("session.sqlite"));
+    let wal_mtime = regular_file_mtime(&subdir.join("session.sqlite-wal"));
+    db_mtime.max(wal_mtime)
+}
+
 #[allow(clippy::too_many_lines)]
 fn recovery_grok_sqlite(
     context: &RecoveryDriverContext<'_>,
@@ -1596,7 +1618,42 @@ fn recovery_grok_sqlite(
         }
     }
 
-    for (session_id, cwd_opt) in exec_configs {
+    let mut ordered_candidates: Vec<(String, Option<PathBuf>, bool)> =
+        if let (true, Some(ref sessions_dir)) = (sessions_dir_safe, &sessions_dir_opt) {
+            if exec_configs.len() > 1 {
+                let mut keyed = Vec::new();
+                for (session_id, cwd_opt) in exec_configs {
+                    if let Some(reason) = context.stop_reason() {
+                        recovery_reason(&mut output, reason);
+                        return output;
+                    }
+                    if output.metadata_reads == context.budget.metadata_reads {
+                        recovery_reason(&mut output, "metadata_reads_limit");
+                        break;
+                    }
+                    output.metadata_reads += 1;
+                    let mtime = candidate_grok_sqlite_mtime(sessions_dir, &session_id);
+                    keyed.push((mtime, session_id, cwd_opt));
+                }
+                keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                keyed
+                    .into_iter()
+                    .map(|(_, session_id, cwd_opt)| (session_id, cwd_opt, true))
+                    .collect()
+            } else {
+                exec_configs
+                    .into_iter()
+                    .map(|(sid, cwd)| (sid, cwd, false))
+                    .collect()
+            }
+        } else {
+            exec_configs
+                .into_iter()
+                .map(|(sid, cwd)| (sid, cwd, false))
+                .collect()
+        };
+
+    for (session_id, cwd_opt, metadata_read_charged) in ordered_candidates.drain(..) {
         if let Some(reason) = context.stop_reason() {
             recovery_reason(&mut output, reason);
             return output;
@@ -1605,12 +1662,14 @@ fn recovery_grok_sqlite(
             recovery_reason(&mut output, "candidates_limit");
             return output;
         }
-        if output.metadata_reads == context.budget.metadata_reads {
-            recovery_reason(&mut output, "metadata_reads_limit");
-            return output;
+        if !metadata_read_charged {
+            if output.metadata_reads == context.budget.metadata_reads {
+                recovery_reason(&mut output, "metadata_reads_limit");
+                return output;
+            }
+            output.metadata_reads += 1;
         }
         output.candidates_examined += 1;
-        output.metadata_reads += 1;
 
         let mut created_at = None;
         let mut updated_at = None;
