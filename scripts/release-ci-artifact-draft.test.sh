@@ -106,6 +106,7 @@ case "$1 $2" in
   case "${RELEASE_EXISTS:-0}" in
    1) list+=',{"id":1,"tag_name":"v1.2.3","draft":false,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
    draft) [[ "${NO_PUSH:-0}" == 1 ]] || list+=',{"id":2,"tag_name":"v1.2.3","draft":true,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
+   draft-wrong-target) [[ "${NO_PUSH:-0}" == 1 ]] || list+=',{"id":4,"tag_name":"v1.2.3","draft":true,"target_commitish":"main"}' ;;
    untagged) [[ "${NO_PUSH:-0}" == 1 ]] || list+=',{"id":3,"tag_name":"untagged-0123abcd","draft":true,"target_commitish":"'"$FIXTURE_COMMIT"'"}' ;;
   esac
   out "$list]" "$@"
@@ -218,12 +219,27 @@ no_create() {
 }
 no_create env MOVED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 no_create env RELEASE_EXISTS=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+if grep -q '^hint: to resume an existing draft' "$scratch/output"; then
+    echo 'error: resume hint printed for an already-published release' >&2
+    exit 1
+fi
 # An existing draft is not absence, although the get-release-by-tag endpoint
 # answers 404 for it and the CLI's view can report "release not found" when its
-# draft lookup fails.
+# draft lookup fails. When the existing record is a same-tag, same-commit draft,
+# the rejection points the operator to the non-clobbering resume targets.
 no_create env RELEASE_EXISTS=draft ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+grep -q '^hint: to resume an existing draft without recreating it, run: make release-sign release-upload' "$scratch/output"
 no_create env RELEASE_EXISTS=draft MIXED=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+no_create env RELEASE_EXISTS=draft-wrong-target ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+if grep -q '^hint: to resume an existing draft' "$scratch/output"; then
+    echo 'error: resume hint printed for a draft targeting another commitish' >&2
+    exit 1
+fi
 no_create env RELEASE_EXISTS=untagged ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
+if grep -q '^hint: to resume an existing draft' "$scratch/output"; then
+    echo 'error: resume hint printed for an untagged draft collision' >&2
+    exit 1
+fi
 # Without push access the list hides drafts, so it proves nothing.
 no_create env RELEASE_EXISTS=draft NO_PUSH=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"
 no_create env NO_PUSH=1 ./scripts/release-create-draft.sh v1.2.3 "$scratch/assets"

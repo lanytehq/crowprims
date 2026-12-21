@@ -69,16 +69,31 @@ for name in crowprims-1.2.3-linux-amd64.tar.gz SHA256SUMS SHA256SUMS.minisig; do
 done
 # Known draft subsets and complete signed drafts may be safely resumed without
 # clobbering attached bytes; divergent attached bytes are refused.
+# Exercise mixed-case signed vs checksummed sets under a UTF-8 locale so BSD/GNU
+# comm never diverges from LC_ALL=C sort order (uppercase SHA* vs lowercase
+# crowprims-*), while fake gh refuses duplicate uploads when --clobber is absent.
 rm -f "$scratch/local.record"
-rm "$scratch/remote/SHA256SUMS.minisig" "$scratch/remote/SHA512SUMS.minisig"
-./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
+rm "$scratch/remote/SHA256SUMS.minisig" "$scratch/remote/SHA512SUMS.minisig" \
+    "$scratch/remote/SHA256SUMS.asc" "$scratch/remote/SHA512SUMS.asc"
+env -u LC_ALL LANG=en_US.UTF-8 LC_COLLATE=en_US.UTF-8 \
+    ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
 rm "$scratch/remote/SHA512SUMS.minisig"
 printf poison >"$scratch/remote/SHA256SUMS.minisig"
 fail ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local"
 grep -q 'attached draft asset SHA256SUMS.minisig differs from verified local staged bytes; refusing to clobber' "$scratch/output"
 cp "$scratch/local/SHA256SUMS.minisig" "$scratch/remote/SHA256SUMS.minisig"
-./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
-./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
+# Direct negative control: gh release upload without --clobber rejects an already-attached asset.
+fail gh release upload v1.2.3 "$scratch/local/SHA256SUMS" --repo lanytehq/crowprims
+grep -q 'asset under the same name already exists: \[SHA256SUMS\]' "$scratch/output"
+env -u LC_ALL LANG=en_US.UTF-8 LC_COLLATE=en_US.UTF-8 \
+    ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
+: >"$scratch/calls"
+env -u LC_ALL LANG=en_US.UTF-8 LC_COLLATE=en_US.UTF-8 \
+    ./scripts/upload-release-assets.sh v1.2.3 "$scratch/local" >/dev/null
+if grep -q '^release upload ' "$scratch/calls"; then
+    echo 'error: complete draft retry unexpectedly invoked gh release upload' >&2
+    exit 1
+fi
 ./scripts/release-publish.sh "$scratch/local" >/dev/null
 rm "$scratch/state/published"
 printf extra >"$scratch/remote/extra"

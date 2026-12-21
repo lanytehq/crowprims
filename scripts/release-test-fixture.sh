@@ -186,7 +186,43 @@ PY
 	while [[ $# -gt 0 ]]; do [[ "$1" != --dir ]] || { destination="$2"; break; }; shift; done
 	cp "$FIXTURE_REMOTE/"* "$destination/" ;;
 'release upload')
-	for file in "$@"; do [[ ! -f "$file" ]] || cp "$file" "$FIXTURE_REMOTE/"; done ;;
+	shift 2
+	clobber=false repo="" tag_arg=""
+	upload_files=()
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--clobber) clobber=true; shift ;;
+		--repo)
+			[[ $# -ge 2 ]] || exit 1
+			repo="$2"; shift 2 ;;
+		--repo=*) repo="${1#--repo=}"; shift ;;
+		-*) exit 1 ;;
+		*)
+			if [[ -z "$tag_arg" ]]; then
+				tag_arg="$1"
+			else
+				upload_files+=("$1")
+			fi
+			shift ;;
+		esac
+	done
+	[[ "$tag_arg" == v1.2.3 && "$repo" == lanytehq/crowprims && ${#upload_files[@]} -gt 0 ]] || exit 1
+	for file in ${upload_files[@]+"${upload_files[@]}"}; do
+		[[ -f "$file" ]] || { printf 'no such file or directory: %s\n' "$file" >&2; exit 1; }
+	done
+	if [[ "$clobber" != true ]]; then
+		collisions=()
+		for file in ${upload_files[@]+"${upload_files[@]}"}; do
+			[[ ! -e "$FIXTURE_REMOTE/$(basename "$file")" ]] || collisions+=("$(basename "$file")")
+		done
+		if ((${#collisions[@]} > 0)); then
+			printf 'asset under the same name already exists: [%s]\n' ${collisions[*]+"${collisions[*]}"} >&2
+			exit 1
+		fi
+	fi
+	for file in ${upload_files[@]+"${upload_files[@]}"}; do
+		cp "$file" "$FIXTURE_REMOTE/"
+	done ;;
 'release edit')
 	if [[ " $* " == *' --draft=false '* ]]; then
 		[[ "${PUBLISH_FAIL:-0}" != 1 ]] || { echo 'HTTP 502' >&2; exit 1; }

@@ -32,14 +32,20 @@ commit="$(awk -F= '$1=="commit" {print $2}' "$directory.anchor")"
     exit 1
 }
 existing="$(release_gh api --paginate "repos/$CROWPRIMS_REPOSITORY/releases?per_page=100" --jq \
-    "if type == \"array\" then .[] | select(.tag_name == \"$tag\" or (.draft == true and (.tag_name | startswith(\"untagged-\")) and .target_commitish == \"$commit\")) | .id else error(\"not a release list\") end")" || {
+    "if type == \"array\" then .[] | select(.tag_name == \"$tag\" or (.draft == true and (.tag_name | startswith(\"untagged-\")) and .target_commitish == \"$commit\")) | \"\\(.id) \\(.draft) \\(.tag_name) \\(.target_commitish)\" else error(\"not a release list\") end")" || {
     echo 'error: release absence unknown: the release list could not be read' >&2
     exit 1
 }
-[[ -z "$existing" ]] || {
+if [[ -n "$existing" ]]; then
     echo 'error: a release or draft for this tag already exists, or an untagged draft targets its commit' >&2
+    if awk -v tag="$tag" -v commit="$commit" '
+        { count++; ok = (NF == 4 && $2 == "true" && ("" $3 == "" tag) && ("" $4 == "" commit)) }
+        END { exit !(count == 1 && ok) }
+    ' <<<"$existing"; then
+        echo 'hint: to resume an existing draft without recreating it, run: make release-sign release-upload (then make release-publish)' >&2
+    fi
     exit 1
-}
+fi
 files=()
 while IFS= read -r name; do files+=("$directory/$name"); done < <(release_checksummed_assets)
 release_gh release create "$tag" --repo "$CROWPRIMS_REPOSITORY" --verify-tag --draft --target "$commit" \

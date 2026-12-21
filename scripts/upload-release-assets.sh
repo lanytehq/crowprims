@@ -40,7 +40,7 @@ fi
 missing=()
 while IFS= read -r name; do
 	missing+=("$directory/$name")
-done < <(comm -23 "$scratch/expected" "$scratch/attached")
+done < <(LC_ALL=C comm -23 "$scratch/expected" "$scratch/attached")
 
 if ((${#missing[@]} > 0)); then
 	release_gh release upload "$tag" --repo "$CROWPRIMS_REPOSITORY" ${missing[@]+"${missing[@]}"}
