@@ -47,6 +47,7 @@ languages:
     paths:
       - Cargo.toml
       - crates/crowprims/Cargo.toml
+      - crates/crowprims-store/Cargo.toml
       - crates/crowprims-sessions/Cargo.toml
       - crates/crowprims-controllers/Cargo.toml
       - crates/crowprims-cli/Cargo.toml

@@ -55,14 +55,7 @@ struct SessionSqliteMeta {
 }
 
 fn is_safe_session_segment(session_id: &str) -> bool {
-    !session_id.is_empty()
-        && session_id != "."
-        && session_id != ".."
-        && !session_id.contains('/')
-        && !session_id.contains('\\')
-        && !session_id.contains(':')
-        && !session_id.contains('\0')
-        && !session_id.chars().any(char::is_control)
+    crowprims_store::is_safe_session_segment(session_id, usize::MAX, true)
 }
 
 fn validate_raw_item_key(raw_key: &[u8], raw_key_len: i64) -> Option<&str> {

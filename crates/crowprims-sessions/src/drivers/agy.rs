@@ -246,14 +246,7 @@ fn read_raw_summary_columns(row: &rusqlite::Row<'_>) -> RawSummaryColumns {
 }
 
 fn is_safe_session_segment(id: &str) -> bool {
-    !id.is_empty()
-        && id.chars().count() <= MAX_SESSION_ID_CHARS
-        && id != "."
-        && id != ".."
-        && !id.contains('/')
-        && !id.contains('\\')
-        && !id.contains('\0')
-        && !id.chars().any(char::is_control)
+    crowprims_store::is_safe_session_segment(id, MAX_SESSION_ID_CHARS, false)
 }
 
 fn blob_to_bounded_str(

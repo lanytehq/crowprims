@@ -20,12 +20,10 @@ use crate::{
 };
 use crate::{RecoveryDriverContext, RecoveryDriverOutput, RecoveryFailure};
 use percent_encoding::percent_decode_str;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration as StdDuration, Instant};
 use time::format_description::well_known::Rfc3339;
@@ -818,14 +816,7 @@ fn recovery_opencode(
 }
 
 pub(super) fn recovery_path_has_symlink(path: &Path) -> bool {
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        prefix.push(component.as_os_str());
-        if fs::symlink_metadata(&prefix).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            return true;
-        }
-    }
-    false
+    crowprims_store::path_has_symlink(path)
 }
 
 fn recovery_codex_line(
@@ -2910,68 +2901,25 @@ fn recovery_claude_header(
     parse_claude_header_bytes(&bytes, path, false)
 }
 
-pub(super) fn ensure_regular_nofollow(path: &Path) -> Result<(), DriverError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| DriverError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(DriverError::UnsafeSource {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
-}
-
-/// Open one leaf for reading without following a trailing symlink.
-///
-/// This is the only operation that may yield leaf bytes: the pre-check in
-/// [`ensure_regular_nofollow`] only selects the error (deterministic
-/// messages and codes, non-unix parity) and never authorizes the read. On
-/// unix the open itself carries `O_NOFOLLOW`, so a symlink planted between
-/// the check and the open is refused with `ELOOP` instead of yielding the
-/// target's bytes.
-fn open_leaf(path: &Path) -> Result<File, DriverError> {
-    #[cfg(unix)]
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path);
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT opens a planted final reparse point itself.
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(0x0020_0000)
-            .open(path)
-    };
-    #[cfg(not(any(unix, windows)))]
-    let file = File::open(path);
-    file.map_err(|source| {
-        if is_nofollow_refusal(&source) {
-            DriverError::UnsafeSource {
-                path: path.to_path_buf(),
-            }
-        } else {
-            DriverError::Io {
-                path: path.to_path_buf(),
-                source,
-            }
+fn map_store_error(error: crowprims_store::StoreError) -> DriverError {
+    match error {
+        crowprims_store::StoreError::Io { path, source } => DriverError::Io { path, source },
+        crowprims_store::StoreError::Sqlite { path, source } => {
+            DriverError::Sqlite { path, source }
         }
-    })
+        crowprims_store::StoreError::UnsafeSource { path } => DriverError::UnsafeSource { path },
+        crowprims_store::StoreError::SourceChangedDuringRead { path } => {
+            DriverError::SourceChangedDuringRead { path }
+        }
+    }
 }
 
-#[cfg(unix)]
-fn is_nofollow_refusal(source: &std::io::Error) -> bool {
-    // `ErrorKind::FilesystemLoop` is still unstable (`io_error_more`), so
-    // match the raw `ELOOP` the no-follow open reports for a symlink leaf.
-    source.raw_os_error() == Some(libc::ELOOP)
+pub(super) fn ensure_regular_nofollow(path: &Path) -> Result<(), DriverError> {
+    crowprims_store::ensure_regular_nofollow(path).map_err(map_store_error)
 }
 
-#[cfg(not(unix))]
-fn is_nofollow_refusal(_source: &std::io::Error) -> bool {
-    false
+fn open_leaf(path: &Path) -> Result<File, DriverError> {
+    crowprims_store::open_nofollow_raw(path).map_err(map_store_error)
 }
 
 pub(super) fn invalid_record_metadata(
@@ -3022,193 +2970,16 @@ pub(super) fn table_exists(
     table: &str,
     path: &Path,
 ) -> Result<bool, DriverError> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [table],
-            |row| row.get(0),
-        )
-        .map_err(|source| DriverError::Sqlite {
-            path: path.to_path_buf(),
-            source,
-        })
+    crowprims_store::table_exists(connection, table, path).map_err(map_store_error)
 }
 
-/// Re-verify the database path after `SQLite` opened it.
-///
-/// `rusqlite` cannot take an already-open descriptor, so the database keeps
-/// check-then-open where file leaves use a single no-follow open. This
-/// post-open re-verification narrows the plant-between-check-and-open race
-/// to a double-swap inside the open call itself. Residual, documented: a
-/// regular file planted between the pre-check and this open is read as the
-/// target. Class 5 is closed for file leaves and defense-in-depth here.
-pub(super) fn reverify_regular_after_open(path: &Path) -> Result<(), DriverError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| {
-        if source.kind() == std::io::ErrorKind::NotFound {
-            DriverError::SourceChangedDuringRead {
-                path: path.to_path_buf(),
-            }
-        } else {
-            DriverError::Io {
-                path: path.to_path_buf(),
-                source,
-            }
-        }
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(DriverError::UnsafeSource {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 fn format_sqlite_immutable_uri_str(raw: &str, is_windows: bool) -> String {
-    let (prefix, cleaned) = if is_windows {
-        if raw
-            .get(..8)
-            .is_some_and(|head| head.eq_ignore_ascii_case(r"\\?\UNC\"))
-        {
-            ("file:////", &raw[8..])
-        } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            ("file:///", stripped)
-        } else if raw.starts_with(r"\\") || raw.starts_with("//") {
-            ("file:////", raw.trim_start_matches(['\\', '/']))
-        } else {
-            ("file:///", raw.trim_start_matches(['\\', '/']))
-        }
-    } else {
-        ("file:///", raw.trim_start_matches('/'))
-    };
-    let mut uri = String::from(prefix);
-    for byte in cleaned.bytes() {
-        if is_windows && byte == b'\\' {
-            uri.push('/');
-        } else if is_windows && byte == b':' {
-            uri.push(':');
-        } else if matches!(
-            byte,
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/'
-        ) {
-            uri.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(uri, "%{byte:02X}");
-        }
-    }
-    uri.push_str("?immutable=1");
-    uri
+    crowprims_store::format_sqlite_immutable_uri_str(raw, is_windows)
 }
 
-fn sqlite_immutable_file_uri(path: &Path) -> Result<String, DriverError> {
-    let Some(raw) = path.to_str() else {
-        return Err(DriverError::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "SQLite path is not valid UTF-8",
-            ),
-        });
-    };
-    Ok(format_sqlite_immutable_uri_str(raw, cfg!(windows)))
-}
-
-fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut raw = path.as_os_str().to_os_string();
-    raw.push(suffix);
-    PathBuf::from(raw)
-}
-
-/// Open a `SQLite` database strictly read-only without creating `-wal` / `-shm`
-/// sidecar litter on cleanly closed WAL-mode databases, while still reading
-/// uncheckpointed frames when a live `-wal` sidecar is present on disk.
-///
-/// Always validates `ensure_regular_nofollow`, rejects symlinked `-wal`/`-shm`
-/// sidecars, re-verifies the path after open, and begins a `PRAGMA query_only`
-/// snapshot transaction.
 pub(super) fn open_readonly_wal_sqlite(path: &Path) -> Result<Connection, DriverError> {
-    ensure_regular_nofollow(path)?;
-    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
-        return Err(DriverError::UnsafeSource {
-            path: path.to_path_buf(),
-        });
-    };
-    let parent_base = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    // Canonicalize only the parent directory so macOS system symlinks (/var ->
-    // /private/var, /tmp -> /private/tmp) do not trip SQLITE_CANTOPEN_SYMLINK,
-    // while keeping `file_name` unresolved so SQLITE_OPEN_NOFOLLOW still
-    // atomically refuses a symlink planted at the database leaf.
-    let canonical_parent = fs::canonicalize(parent_base).map_err(|source| DriverError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let open_path = canonical_parent.join(file_name);
-    ensure_regular_nofollow(&open_path)?;
-    let wal_path = sidecar_path(&open_path, "-wal");
-    let shm_path = sidecar_path(&open_path, "-shm");
-    for sidecar in [&shm_path, &wal_path] {
-        if let Ok(meta) = fs::symlink_metadata(sidecar) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(DriverError::UnsafeSource {
-                    path: sidecar.clone(),
-                });
-            }
-        }
-    }
-    let wal_present = match fs::symlink_metadata(&wal_path) {
-        Ok(meta) => meta.is_file() && !meta.file_type().is_symlink(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(source) => {
-            return Err(DriverError::Io {
-                path: wal_path,
-                source,
-            })
-        }
-    };
-    let connection = if wal_present {
-        Connection::open_with_flags(
-            &open_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-    } else {
-        let uri = sqlite_immutable_file_uri(&open_path)?;
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-    }
-    .map_err(|source| {
-        if matches!(
-            &source,
-            rusqlite::Error::SqliteFailure(err, _) if err.extended_code == 1550
-        ) {
-            DriverError::UnsafeSource {
-                path: path.to_path_buf(),
-            }
-        } else {
-            DriverError::Sqlite {
-                path: path.to_path_buf(),
-                source,
-            }
-        }
-    })?;
-    reverify_regular_after_open(&open_path)?;
-    connection
-        .execute_batch("PRAGMA query_only = ON; BEGIN;")
-        .map_err(|source| DriverError::Sqlite {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    Ok(connection)
+    crowprims_store::open_readonly_wal_sqlite(path).map_err(map_store_error)
 }
 
 fn opencode_session_table(

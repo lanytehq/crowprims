@@ -261,6 +261,7 @@ dependencies = [
 name = "crowprims-sessions"
 version = "0.5.0"
 dependencies = [
+ "crowprims-store",
  "crowprims-testkit",
  "glob",
  "jsonschema",
@@ -274,6 +275,16 @@ dependencies = [
  "thiserror 1.0.69",
  "time",
  "walkdir",
+]
+
+[[package]]
+name = "crowprims-store"
+version = "0.5.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "tempfile",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

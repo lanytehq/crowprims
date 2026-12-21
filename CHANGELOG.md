@@ -12,6 +12,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- Extracted content-free filesystem and `SQLite` store-admission primitives into
+  an internal `crowprims-store` workspace crate (`publish = false`) with no
+  `crowprims-sessions` public API change, and tightened read-only store
+  admission in four ways: `-journal` sidecar pre/post-open checks, post-open
+  `-wal` and `-shm` sidecar re-verification, failing `SQLite` opens on
+  non-`NotFound` `-shm` metadata errors, and refusing Windows
+  `FILE_ATTRIBUTE_REPARSE_POINT` (`0x0400`) handles and paths.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

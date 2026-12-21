@@ -3,6 +3,7 @@
 # published to a registry; the release ships the crowprims CLI built from
 # crowprims-cli.
 crowprims
+crowprims-store
 crowprims-sessions
 crowprims-controllers
 crowprims-testkit
