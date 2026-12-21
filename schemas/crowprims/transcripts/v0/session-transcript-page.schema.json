@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/transcripts/v0/session-transcript-page.schema.json",
+  "title": "Harness Session Transcript Page",
+  "description": "A bounded, read-only page of normalized conversation items for one coding-harness session. Turn body strings (text, summary_text, arguments_preview, output_preview, detail) are untrusted store text and must never be rendered as raw HTML or unescaped terminal control sequences. When requested in around mode (for example from a search_text first_match_seq hit, which carries no cursor anchor), a rank-based store whose earlier rows changed between search and view may center on the nearest surviving item with target_seq_matched=false rather than failing; viewers should treat target_seq_matched=false as re-centering on the session rather than an error.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "session",
+    "title",
+    "transcript_status",
+    "items",
+    "page_truncated",
+    "has_more",
+    "next_cursor",
+    "target_seq_matched",
+    "warnings",
+    "warnings_truncated",
+    "observed_at"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/session-transcript-page/v0"
+    },
+    "session": {
+      "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json"
+    },
+    "title": {
+      "description": "Optional single-line session title scrubbed of control, ANSI, and Unicode BiDi format characters (at most 256 Unicode scalar values).",
+      "type": ["string", "null"],
+      "maxLength": 256,
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "transcript_status": {
+      "description": "available when items were read from a supported transcript store; transcript_unavailable when session metadata exists without a supported/present transcript representation; stale_cursor when a caller-supplied cursor no longer resolves monotonically due to truncation, compaction, rewrite, or non-line-start offset.",
+      "enum": ["available", "transcript_unavailable", "stale_cursor"]
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/transcript_item"
+      }
+    },
+    "page_truncated": {
+      "description": "True when item count, page byte, per-line block (4096), or source scan byte bounds stopped this page early.",
+      "type": "boolean"
+    },
+    "has_more": {
+      "description": "True when additional items remain in the traversal direction (or earlier history exists before a tail slice).",
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "description": "Opaque path-free cursor bound to (driver, session_id) for forward or live-follow continuation.",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "target_seq_matched": {
+      "description": "For around-mode requests, true if target_seq matched an exact item seq in the session and false if the reader centered on the nearest surviving item; null for non-around requests.",
+      "type": ["boolean", "null"]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transcript_warning"
+      }
+    },
+    "warnings_truncated": {
+      "type": "boolean"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "seq_id": {
+      "description": "Unique, strictly increasing sequence identifier within a session, capped at IEEE-754 MAX_SAFE_INTEGER (2^53 - 1).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "item_timestamp": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "transcript_item": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "seq", "timestamp", "text", "content_truncated"],
+          "properties": {
+            "kind": { "const": "user" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "text": {
+              "description": "Untrusted user turn text bounded by max_item_text_bytes.",
+              "type": "string",
+              "maxLength": 262144
+            },
+            "content_truncated": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "seq", "timestamp", "text", "model", "content_truncated"],
+          "properties": {
+            "kind": { "const": "assistant" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "text": {
+              "description": "Untrusted assistant turn text bounded by max_item_text_bytes.",
+              "type": "string",
+              "maxLength": 262144
+            },
+            "model": {
+              "type": ["string", "null"],
+              "maxLength": 256
+            },
+            "content_truncated": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "seq", "timestamp", "summary_text", "redacted", "content_truncated"],
+          "properties": {
+            "kind": { "const": "reasoning" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "summary_text": {
+              "description": "Untrusted visible reasoning/summary text when available; null when encrypted/opaque reasoning has no cleartext summary.",
+              "type": ["string", "null"],
+              "maxLength": 262144
+            },
+            "redacted": { "type": "boolean" },
+            "content_truncated": { "type": "boolean" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["summary_text"],
+                "properties": { "summary_text": { "type": "null" } }
+              },
+              "then": {
+                "properties": {
+                  "redacted": { "const": true },
+                  "content_truncated": { "const": false }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seq",
+            "timestamp",
+            "tool_name",
+            "call_id",
+            "arguments_preview",
+            "content_truncated"
+          ],
+          "properties": {
+            "kind": { "const": "tool_call" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "tool_name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "call_id": {
+              "type": ["string", "null"],
+              "maxLength": 256
+            },
+            "arguments_preview": {
+              "description": "Untrusted tool call argument text bounded by max_item_text_bytes.",
+              "type": ["string", "null"],
+              "maxLength": 262144
+            },
+            "content_truncated": { "type": "boolean" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["arguments_preview"],
+                "properties": { "arguments_preview": { "type": "null" } }
+              },
+              "then": {
+                "properties": { "content_truncated": { "const": false } }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seq",
+            "timestamp",
+            "tool_name",
+            "call_id",
+            "is_error",
+            "output_preview",
+            "content_truncated"
+          ],
+          "properties": {
+            "kind": { "const": "tool_result" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "tool_name": {
+              "type": ["string", "null"],
+              "maxLength": 256
+            },
+            "call_id": {
+              "type": ["string", "null"],
+              "maxLength": 256
+            },
+            "is_error": {
+              "type": ["boolean", "null"]
+            },
+            "output_preview": {
+              "description": "Untrusted tool output preview bounded by max_item_text_bytes.",
+              "type": ["string", "null"],
+              "maxLength": 262144
+            },
+            "content_truncated": { "type": "boolean" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["output_preview"],
+                "properties": { "output_preview": { "type": "null" } }
+              },
+              "then": {
+                "properties": { "content_truncated": { "const": false } }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "seq", "timestamp", "event_kind", "detail", "content_truncated"],
+          "properties": {
+            "kind": { "const": "system_event" },
+            "seq": { "$ref": "#/$defs/seq_id" },
+            "timestamp": { "$ref": "#/$defs/item_timestamp" },
+            "event_kind": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "detail": {
+              "description": "Untrusted lifecycle event detail bounded by max_item_text_bytes; raw system prompt scaffolding is excluded.",
+              "type": ["string", "null"],
+              "maxLength": 262144
+            },
+            "content_truncated": { "type": "boolean" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["detail"],
+                "properties": { "detail": { "type": "null" } }
+              },
+              "then": {
+                "properties": { "content_truncated": { "const": false } }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "transcript_warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "code", "message"],
+      "properties": {
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "code": {
+          "enum": [
+            "source_missing",
+            "source_unreadable",
+            "source_changed_during_read",
+            "source_partially_enumerated",
+            "record_excluded_invalid_timestamp",
+            "source_refused_unsafe",
+            "malformed_item_skipped",
+            "line_items_truncated"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["transcript_status"],
+        "properties": {
+          "transcript_status": {
+            "enum": ["transcript_unavailable", "stale_cursor"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "items": { "maxItems": 0 },
+          "page_truncated": { "const": false },
+          "has_more": { "const": false },
+          "next_cursor": { "type": "null" },
+          "target_seq_matched": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["items"],
+        "properties": {
+          "items": { "maxItems": 0 }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_seq_matched": {
+            "enum": [false, null]
+          }
+        }
+      }
+    }
+  ]
+}

@@ -2014,3 +2014,134 @@ fn recovery_agy_enforces_single_file_scope_vs_directory_compound_scope() {
     );
     dir_report.validate(&dir_query, &registry).unwrap();
 }
+
+fn set_file_mtime(path: &std::path::Path, mtime: std::time::SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+}
+
+fn seed_grok_mtime_session(
+    c_data: &Connection,
+    ah_root: &std::path::Path,
+    ws: &str,
+    sid: &str,
+    updated_ms: i64,
+) -> std::path::PathBuf {
+    c_data
+        .execute(
+            "INSERT INTO ItemTable VALUES (?1, ?2)",
+            rusqlite::params![
+                format!("agentHostDaemon:execConfig:{sid}"),
+                format!("{{\"workspacePaths\":[\"{ws}\"]}}")
+            ],
+        )
+        .unwrap();
+    let dir = ah_root.join("sessions").join(sid);
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("session.sqlite");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO ItemTable VALUES (
+             'agentHost:sessionManifest',
+             '{{\"sessionId\":\"{sid}\",\"createdAtMs\":1700000000000}}'
+         );
+         INSERT INTO ItemTable VALUES (
+             'agentHost:listingProjection',
+             '{{\"title\":\"redacted\",\"updatedAtMs\":{updated_ms}}}'
+         );"
+    ))
+    .unwrap();
+    drop(conn);
+    db
+}
+
+#[test]
+fn recovery_grok_sqlite_preorders_candidates_by_db_and_wal_mtime_under_tight_budget() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let home = FixtureHome::new().unwrap();
+    let ah_root = home.path().join("grok-sqlite-mtime");
+    fs::create_dir_all(ah_root.join("sessions")).unwrap();
+
+    let c_data = Connection::open(ah_root.join("data.sqlite")).unwrap();
+    c_data
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+
+    let ws = format!("{}/proj", work_path());
+    let old_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let recent_db_time = UNIX_EPOCH + Duration::from_secs(1_780_000_000);
+    let newest_wal_time = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+
+    for idx in 0..6 {
+        let db = seed_grok_mtime_session(
+            &c_data,
+            &ah_root,
+            &ws,
+            &format!("0000-old-{idx}"),
+            1_700_000_000_000 + idx,
+        );
+        set_file_mtime(&db, old_time);
+    }
+    let recent_db =
+        seed_grok_mtime_session(&c_data, &ah_root, &ws, "zzzz-recent-db", 1_780_000_000_000);
+    set_file_mtime(&recent_db, recent_db_time);
+
+    let wal_db =
+        seed_grok_mtime_session(&c_data, &ah_root, &ws, "yyyy-recent-wal", 1_700_000_000_000);
+    let live_writer = Connection::open(&wal_db).unwrap();
+    live_writer
+        .execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+             UPDATE ItemTable
+             SET value = '{\"title\":\"redacted\",\"updatedAtMs\":1790000000000}'
+             WHERE key = 'agentHost:listingProjection';",
+        )
+        .unwrap();
+    set_file_mtime(&wal_db, old_time);
+    let wal_sidecar = ah_root.join("sessions/yyyy-recent-wal/session.sqlite-wal");
+    assert!(wal_sidecar.exists());
+    set_file_mtime(&wal_sidecar, newest_wal_time);
+    drop(c_data);
+
+    let canonical = home.path().canonicalize().unwrap();
+    let registry = DriverRegistry::with_default_drivers();
+
+    // 1) Candidate budget cap: recent WAL and recent closed DB win over lexically earlier old IDs.
+    let mut query = request(Harness::Grok, canonical.join("grok-sqlite-mtime"));
+    query.limits.max_candidates = 2;
+    let report = registry
+        .recovery_census(&query, &Cancellation::default())
+        .unwrap();
+    assert!(!report.examination_complete);
+    assert_eq!(report.coverage[0].candidates_examined, 2);
+    assert_eq!(report.coverage[0].reasons, ["candidates_limit"]);
+    let returned: Vec<&str> = report
+        .sessions
+        .iter()
+        .map(|s| s.record.session_id.as_str())
+        .collect();
+    assert_eq!(returned, vec!["yyyy-recent-wal", "zzzz-recent-db"]);
+    report.validate(&query, &registry).unwrap();
+
+    // 2) Metadata-reads DoS bound: pre-order mtime probes charge and obey max_metadata_reads.
+    let mut meta_query = request(Harness::Grok, canonical.join("grok-sqlite-mtime"));
+    meta_query.limits.max_entries = 100;
+    meta_query.limits.max_metadata_reads = 2;
+    meta_query.limits.max_candidates = 10;
+    let meta_report = registry
+        .recovery_census(&meta_query, &Cancellation::default())
+        .unwrap();
+    assert!(!meta_report.examination_complete);
+    assert_eq!(meta_report.coverage[0].metadata_reads, 2);
+    assert!(meta_report.coverage[0].candidates_examined <= 2);
+    assert_eq!(meta_report.coverage[0].reasons, ["metadata_reads_limit"]);
+    meta_report.validate(&meta_query, &registry).unwrap();
+    drop(live_writer);
+}

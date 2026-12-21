@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/crowprims",
+    "crates/crowprims-store",
     "crates/crowprims-sessions",
     "crates/crowprims-cli",
     "crates/crowprims-testkit",
@@ -20,6 +21,7 @@ publish = false
 
 [workspace.dependencies]
 crowprims-sessions = { version = "0.5.0", path = "crates/crowprims-sessions" }
+crowprims-store = { version = "0.5.0", path = "crates/crowprims-store" }
 crowprims-testkit = { version = "0.5.0", path = "crates/crowprims-testkit" }
 
 clap = { version = "4.5", features = ["derive"] }

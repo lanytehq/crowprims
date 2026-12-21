@@ -80,4 +80,8 @@ on a discovered process.
 - Consumers get one stable, provenance-labeled record.
 - A session identifier or process match is observation, not identity proof.
 - Transcript and message bodies are outside discovery. Search may compare
-  bounded source bytes but never returns source content.
+  bounded source bytes but never returns source content. Opt-in, read-only
+  transcript reading and human text search live in the separate
+  `crowprims-transcripts` sibling crate governed by
+  [DDR-0004](DDR-0004-transcript-crate-boundary.md), which depends one-way on
+  `crowprims-sessions` without widening this content-free boundary.

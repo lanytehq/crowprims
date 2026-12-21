@@ -1,0 +1,22 @@
+[package]
+name = "crowprims-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Internal content-free, read-only filesystem and SQLite admission primitives for crowprims"
+
+[dependencies]
+libc.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

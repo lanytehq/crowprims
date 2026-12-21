@@ -11,6 +11,7 @@ publish.workspace = true
 description = "Pluggable, read-only coding-harness session discovery"
 
 [dependencies]
+crowprims-store.workspace = true
 glob.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true

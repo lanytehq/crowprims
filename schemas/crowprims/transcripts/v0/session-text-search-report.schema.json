@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lanyte.dev/crowprims/transcripts/v0/session-text-search-report.schema.json",
+  "title": "Harness Session Text Search and Browse Report",
+  "description": "A stateless, bounded on-machine session text-search or browse report across local coding-harness stores. Candidate enumeration delegates directly to crowprims-sessions (browse mode adds only scrubbed title and transcript_status without forking candidate selection). Text matching normalizes both query terms (1..8 terms, 1..256 UTF-8 bytes each) and searchable session text with Unicode 18.0.0 Normalization Form C (NFC) followed by Unicode 18.0.0 Simple Case Folding (CaseFolding.txt statuses C and S, 1:1 locale-independent scalar mapping). Both include_snippets and include_tool_payloads default to false. Note that first_match_seq carries no cursor anchor; if a rank-based store such as OpenCode v1 mutates earlier rows before a viewer opens around first_match_seq, the viewer should treat an unanchored miss (target_seq_matched=false) as re-opening/re-centering on the hit rather than an error.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "mode",
+    "unicode_version",
+    "case_fold_mode",
+    "include_snippets",
+    "include_tool_payloads",
+    "hits",
+    "coverage",
+    "sessions_truncated",
+    "results_truncated",
+    "elapsed_limit_reached",
+    "cancelled",
+    "warnings",
+    "warnings_truncated",
+    "observed_at"
+  ],
+  "properties": {
+    "contract": {
+      "const": "crowprims/session-text-search-report/v0"
+    },
+    "mode": {
+      "description": "browse when query was empty/omitted; all_terms or phrase when text matching was executed.",
+      "enum": ["browse", "all_terms", "phrase"]
+    },
+    "unicode_version": {
+      "description": "Exact Unicode standard version applied to both NFC normalization and Simple Case Folding.",
+      "const": "18.0.0"
+    },
+    "case_fold_mode": {
+      "description": "Locale-independent 1:1 Unicode Simple Case Folding (CaseFolding.txt statuses C and S).",
+      "const": "unicode_simple"
+    },
+    "include_snippets": {
+      "description": "Whether single-line scrubbed match snippets were requested (defaults to false).",
+      "type": "boolean"
+    },
+    "include_tool_payloads": {
+      "description": "Whether tool_call arguments_preview and tool_result output_preview were included in searchable fields (defaults to false).",
+      "type": "boolean"
+    },
+    "hits": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text_search_hit"
+      }
+    },
+    "coverage": {
+      "description": "Per-harness accounting distinguishing zero matches after full inspection from unread, unavailable, or budget/byte-capped stores.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/harness_search_coverage"
+      }
+    },
+    "sessions_truncated": {
+      "type": "boolean"
+    },
+    "results_truncated": {
+      "type": "boolean"
+    },
+    "elapsed_limit_reached": {
+      "type": "boolean"
+    },
+    "cancelled": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "https://schemas.lanyte.dev/crowprims/transcripts/v0/session-transcript-page.schema.json#/$defs/transcript_warning"
+      }
+    },
+    "warnings_truncated": {
+      "type": "boolean"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "text_search_hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session",
+        "title",
+        "transcript_status",
+        "matched_turn_count",
+        "first_match_seq",
+        "snippet",
+        "scan_truncated"
+      ],
+      "properties": {
+        "session": {
+          "$ref": "https://schemas.lanyte.dev/crowprims/v0/session-record.schema.json"
+        },
+        "title": {
+          "description": "Optional single-line session title scrubbed of control, ANSI, and Unicode BiDi format characters (at most 256 Unicode scalar values).",
+          "type": ["string", "null"],
+          "maxLength": 256,
+          "not": {
+            "type": "string",
+            "pattern": "[\\r\\n]"
+          }
+        },
+        "transcript_status": {
+          "enum": ["available", "transcript_unavailable"]
+        },
+        "matched_turn_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_match_seq": {
+          "description": "Sequence identifier (0 <= seq <= 2^53 - 1) of the first matching transcript item, or null when matched_turn_count is 0 (for example matched only on session title/working_directory or in browse mode).",
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "snippet": {
+          "description": "Optional single-line match excerpt scrubbed of control, ANSI, and Unicode BiDi format characters (at most 240 Unicode scalar values); always null when include_snippets is false or mode is browse.",
+          "type": ["string", "null"],
+          "maxLength": 240,
+          "not": {
+            "type": "string",
+            "pattern": "[\\r\\n]"
+          }
+        },
+        "scan_truncated": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["matched_turn_count"],
+            "properties": { "matched_turn_count": { "const": 0 } }
+          },
+          "then": {
+            "properties": { "first_match_seq": { "type": "null" } }
+          },
+          "else": {
+            "properties": { "first_match_seq": { "type": "integer" } }
+          }
+        },
+        {
+          "if": {
+            "required": ["transcript_status"],
+            "properties": { "transcript_status": { "const": "transcript_unavailable" } }
+          },
+          "then": {
+            "properties": {
+              "matched_turn_count": { "const": 0 },
+              "first_match_seq": { "type": "null" },
+              "scan_truncated": { "const": false }
+            }
+          }
+        }
+      ]
+    },
+    "harness_search_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness",
+        "store_status",
+        "eligible_sessions",
+        "inspected_sessions",
+        "skipped_budget_sessions",
+        "bytes_capped_sessions",
+        "unavailable_sessions",
+        "discovery_truncated"
+      ],
+      "properties": {
+        "harness": {
+          "enum": ["agy", "claude-code", "codex", "grok", "opencode"]
+        },
+        "store_status": {
+          "enum": [
+            "ok",
+            "source_missing",
+            "source_unreadable",
+            "source_refused",
+            "transcript_unavailable"
+          ]
+        },
+        "eligible_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inspected_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped_budget_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_capped_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unavailable_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "discovery_truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["include_snippets"],
+        "properties": {
+          "include_snippets": { "const": false }
+        }
+      },
+      "then": {
+        "properties": {
+          "hits": {
+            "items": {
+              "properties": {
+                "snippet": { "type": "null" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["mode"],
+        "properties": {
+          "mode": { "const": "browse" }
+        }
+      },
+      "then": {
+        "properties": {
+          "hits": {
+            "items": {
+              "properties": {
+                "matched_turn_count": { "const": 0 },
+                "first_match_seq": { "type": "null" },
+                "snippet": { "type": "null" },
+                "scan_truncated": { "const": false }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

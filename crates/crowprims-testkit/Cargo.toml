@@ -13,5 +13,9 @@ description = "Deterministic fixtures for crowprims consumers and drivers"
 [dependencies]
 tempfile.workspace = true
 
+[dev-dependencies]
+jsonschema.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true
