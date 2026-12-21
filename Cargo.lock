@@ -297,6 +297,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowprims-transcripts"
+version = "0.5.0"
+dependencies = [
+ "crowprims-sessions",
+ "crowprims-store",
+ "crowprims-testkit",
+ "jsonschema",
+ "percent-encoding",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "time",
+ "walkdir",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,1829 @@
+//! Bounded `64 KiB` chunked forward, `Around`, and `Tail` backward `JSONL` engine
+//! with unified end-to-end `remaining_scan` byte accounting.
+
+use crate::cursor::{encode_cursor, sha256_hex, CursorAnchor, CursorPayload};
+use crate::{
+    encode_seq, estimate_item_json_bytes, materialize_raw_block, now_rfc3339, push_warning,
+    PageMode, RawTurnBlock, TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage,
+    TranscriptStatus, TranscriptWarning, TranscriptWarningCode, MAX_PRIMARY_POS,
+    MAX_SUB_ITEMS_PER_RECORD, SESSION_TRANSCRIPT_PAGE_CONTRACT,
+};
+use crowprims_sessions::SessionRecord;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+
+const CHUNK_BYTES: usize = 65_536;
+/// Maximum in-memory buffer for a single `JSONL` line (`8 MiB`). Lines exceeding
+/// this cap are drained in `64 KiB` chunks without further heap allocation and
+/// skipped with `malformed_item_skipped`.
+const MAX_JSONL_LINE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) struct ParsedJsonlLine {
+    pub(crate) discovered_title: Option<String>,
+    pub(crate) blocks: Vec<RawTurnBlock>,
+    pub(crate) malformed: bool,
+}
+
+#[derive(Clone)]
+struct EmittedJsonlItem {
+    item: TranscriptItem,
+    line_offset: u64,
+    next_line_offset: u64,
+    sub_ordinal: u16,
+    has_more_on_same_line: bool,
+    terminated_by_newline: bool,
+    /// Up to `256` raw trailing bytes of this line ending at `next_line_offset`
+    /// (including `b'\n'` when `terminated_by_newline` is true), shared across
+    /// sub-items on the same line so cursor minting requires zero disk reads.
+    line_window_tail: Arc<[u8]>,
+}
+
+struct FileHeaderDigest {
+    len: u16,
+    sha256: String,
+}
+
+fn build_line_window_tail(raw_line: &[u8], terminated_by_newline: bool) -> Arc<[u8]> {
+    let total = raw_line.len() + usize::from(terminated_by_newline);
+    let keep = total.min(256);
+    let mut v = Vec::with_capacity(keep);
+    if terminated_by_newline {
+        let from_line = keep.saturating_sub(1);
+        let start = raw_line.len().saturating_sub(from_line);
+        v.extend_from_slice(&raw_line[start..]);
+        if keep > 0 {
+            v.push(b'\n');
+        }
+    } else {
+        let start = raw_line.len().saturating_sub(keep);
+        v.extend_from_slice(&raw_line[start..]);
+    }
+    Arc::from(v)
+}
+
+fn read_exact_range_raw(
+    file: &mut File,
+    path: &Path,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, TranscriptError> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|source| TranscriptError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let mut buf = vec![0_u8; len];
+    let mut filled = 0_usize;
+    while filled < len {
+        let n = file
+            .read(&mut buf[filled..])
+            .map_err(|source| TranscriptError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if n == 0 {
+            return Err(TranscriptError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+        filled += n;
+    }
+    Ok(buf)
+}
+
+/// Read `[offset .. offset + len)` reusing any overlapping prefix already in
+/// `prefetched_head` (`[0 .. prefetched_head.len())`) without re-reading or
+/// double-charging, and charging any uncached disk bytes against `remaining_scan`.
+/// Returns `Ok(None)` when `remaining_scan` cannot cover the uncached bytes.
+fn read_exact_range_budgeted(
+    file: &mut File,
+    path: &Path,
+    prefetched_head: &[u8],
+    offset: u64,
+    len: usize,
+    remaining_scan: &mut usize,
+) -> Result<Option<Vec<u8>>, TranscriptError> {
+    if len == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let head_len_u64 = u64::try_from(prefetched_head.len()).unwrap_or(0);
+    let end = offset.saturating_add(u64::try_from(len).unwrap_or(0));
+
+    if end <= head_len_u64 {
+        let s = usize::try_from(offset).unwrap_or(0);
+        let e = s + len;
+        return Ok(Some(prefetched_head[s..e].to_vec()));
+    }
+
+    if offset < head_len_u64 {
+        let s = usize::try_from(offset).unwrap_or(0);
+        let cached_part = &prefetched_head[s..];
+        let uncached_len = len - cached_part.len();
+        if uncached_len > *remaining_scan {
+            return Ok(None);
+        }
+        *remaining_scan -= uncached_len;
+        let tail = read_exact_range_raw(file, path, head_len_u64, uncached_len)?;
+        let mut combined = Vec::with_capacity(len);
+        combined.extend_from_slice(cached_part);
+        combined.extend_from_slice(&tail);
+        return Ok(Some(combined));
+    }
+
+    if len > *remaining_scan {
+        return Ok(None);
+    }
+    *remaining_scan -= len;
+    let bytes = read_exact_range_raw(file, path, offset, len)?;
+    Ok(Some(bytes))
+}
+
+fn empty_budget_exceeded_page(
+    session: SessionRecord,
+    title: Option<String>,
+    mode: &PageMode,
+    warnings: Vec<TranscriptWarning>,
+    warnings_truncated: bool,
+) -> TranscriptPage {
+    TranscriptPage {
+        contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+        session,
+        title,
+        transcript_status: TranscriptStatus::Available,
+        items: Vec::new(),
+        page_truncated: true,
+        has_more: true,
+        next_cursor: None,
+        target_seq_matched: matches!(mode, PageMode::Around { .. }).then_some(false),
+        warnings,
+        warnings_truncated,
+        observed_at: now_rfc3339(),
+    }
+}
+
+fn mint_jsonl_cursor(
+    driver: &'static str,
+    session_id: &str,
+    header: &FileHeaderDigest,
+    last: &EmittedJsonlItem,
+) -> Result<String, TranscriptError> {
+    let resume_same_line = last.has_more_on_same_line || !last.terminated_by_newline;
+    let win_bytes: &[u8] = &last.line_window_tail;
+    let payload = CursorPayload {
+        v: 0,
+        driver: driver.to_owned(),
+        session_id_sha256: sha256_hex(session_id.as_bytes()),
+        seq: last.item.seq(),
+        sub_item_ordinal: last.sub_ordinal,
+        anchor: CursorAnchor::Jsonl {
+            line_offset: last.line_offset,
+            next_line_offset: last.next_line_offset,
+            resume_same_line,
+            header_len: header.len,
+            header_sha256: header.sha256.clone(),
+            window_len: u16::try_from(win_bytes.len()).unwrap_or(256),
+            window_sha256: sha256_hex(win_bytes),
+        },
+    };
+    encode_cursor(&payload)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn paginate_jsonl_file<F>(
+    mut file: File,
+    path: &Path,
+    prefetched_head: &[u8],
+    mut remaining_scan: usize,
+    session: SessionRecord,
+    initial_title: Option<String>,
+    mode: &PageMode,
+    validated_cursor: Option<&CursorPayload>,
+    limits: TranscriptLimits,
+    mut parse_line: F,
+) -> Result<TranscriptPage, TranscriptError>
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    let eof = file
+        .metadata()
+        .map_err(|source| TranscriptError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    let driver = session.driver;
+    let mut warnings = Vec::new();
+    let mut warnings_truncated = false;
+    let mut title = initial_title;
+
+    // Compute `[0..min(256, eof))` header digest once, reusing `prefetched_head`
+    // when available and retaining `head_cache` so cursor `header_sha256` checks
+    // perform zero additional reads.
+    let head_len = usize::try_from(eof.min(256)).unwrap_or(256);
+    let Some(head_256) = read_exact_range_budgeted(
+        &mut file,
+        path,
+        prefetched_head,
+        0,
+        head_len,
+        &mut remaining_scan,
+    )?
+    else {
+        return Ok(empty_budget_exceeded_page(
+            session,
+            title,
+            mode,
+            warnings,
+            warnings_truncated,
+        ));
+    };
+    let header = FileHeaderDigest {
+        len: u16::try_from(head_256.len()).unwrap_or(256),
+        sha256: sha256_hex(&head_256),
+    };
+    let effective_head: &[u8] = if prefetched_head.len() >= head_256.len() {
+        prefetched_head
+    } else {
+        &head_256
+    };
+
+    // Validate cursor anchor against file state when resuming via Forward/After.
+    let mut start_offset: u64 = 0;
+    let mut skip_through_seq: Option<u64> = None;
+    if let Some(cursor) = validated_cursor {
+        if cursor.driver != driver {
+            return Err(TranscriptError::InvalidCursor(
+                "cursor driver does not match resolved session driver",
+            ));
+        }
+        let CursorAnchor::Jsonl {
+            line_offset,
+            next_line_offset,
+            resume_same_line,
+            header_len,
+            header_sha256,
+            window_len,
+            window_sha256,
+        } = &cursor.anchor
+        else {
+            return Err(TranscriptError::InvalidCursor(
+                "cursor anchor kind does not match JSONL session",
+            ));
+        };
+        if eof < *next_line_offset || eof < u64::from(*header_len) {
+            return Ok(TranscriptPage::stale_cursor(
+                session,
+                title,
+                warnings,
+                warnings_truncated,
+            ));
+        }
+        let hlen = usize::from(*header_len);
+        if hlen > head_256.len() || sha256_hex(&head_256[..hlen]) != *header_sha256 {
+            return Ok(TranscriptPage::stale_cursor(
+                session,
+                title,
+                warnings,
+                warnings_truncated,
+            ));
+        }
+        let win_len_u64 = u64::from(*window_len);
+        if *next_line_offset < win_len_u64 {
+            return Ok(TranscriptPage::stale_cursor(
+                session,
+                title,
+                warnings,
+                warnings_truncated,
+            ));
+        }
+        let win_start = next_line_offset - win_len_u64;
+        let Some(win_bytes) = read_exact_range_budgeted(
+            &mut file,
+            path,
+            effective_head,
+            win_start,
+            usize::from(*window_len),
+            &mut remaining_scan,
+        )?
+        else {
+            return Ok(empty_budget_exceeded_page(
+                session,
+                title,
+                mode,
+                warnings,
+                warnings_truncated,
+            ));
+        };
+        if sha256_hex(&win_bytes) != *window_sha256 {
+            return Ok(TranscriptPage::stale_cursor(
+                session,
+                title,
+                warnings,
+                warnings_truncated,
+            ));
+        }
+        let target_offset = if *resume_same_line {
+            *line_offset
+        } else {
+            *next_line_offset
+        };
+        if target_offset > 0 {
+            let prev_byte = if !*resume_same_line
+                && !win_bytes.is_empty()
+                && target_offset == *next_line_offset
+            {
+                win_bytes[win_bytes.len() - 1]
+            } else {
+                let Some(prev) = read_exact_range_budgeted(
+                    &mut file,
+                    path,
+                    effective_head,
+                    target_offset - 1,
+                    1,
+                    &mut remaining_scan,
+                )?
+                else {
+                    return Ok(empty_budget_exceeded_page(
+                        session,
+                        title,
+                        mode,
+                        warnings,
+                        warnings_truncated,
+                    ));
+                };
+                prev[0]
+            };
+            if prev_byte != b'\n' {
+                return Ok(TranscriptPage::stale_cursor(
+                    session,
+                    title,
+                    warnings,
+                    warnings_truncated,
+                ));
+            }
+        }
+        start_offset = target_offset;
+        skip_through_seq = Some(cursor.seq);
+    }
+
+    match mode {
+        PageMode::Forward { .. } | PageMode::After { .. } => paginate_forward(
+            &mut file,
+            path,
+            effective_head,
+            remaining_scan,
+            eof,
+            start_offset,
+            skip_through_seq,
+            session,
+            title,
+            &header,
+            limits,
+            &mut warnings,
+            &mut warnings_truncated,
+            &mut parse_line,
+        ),
+        PageMode::Tail { last_n } => paginate_tail(
+            &mut file,
+            path,
+            effective_head,
+            remaining_scan,
+            eof,
+            *last_n,
+            session,
+            &mut title,
+            &header,
+            limits,
+            &mut warnings,
+            &mut warnings_truncated,
+            &mut parse_line,
+        ),
+        PageMode::Around { target_seq } => paginate_around(
+            &mut file,
+            path,
+            effective_head,
+            remaining_scan,
+            eof,
+            *target_seq,
+            session,
+            &mut title,
+            &header,
+            limits,
+            &mut warnings,
+            &mut warnings_truncated,
+            &mut parse_line,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn paginate_forward<F>(
+    file: &mut File,
+    path: &Path,
+    effective_head: &[u8],
+    mut remaining_scan: usize,
+    eof: u64,
+    start_offset: u64,
+    skip_through_seq: Option<u64>,
+    session: SessionRecord,
+    mut title: Option<String>,
+    header: &FileHeaderDigest,
+    limits: TranscriptLimits,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) -> Result<TranscriptPage, TranscriptError>
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    let driver = session.driver;
+    let mut emitted: Vec<EmittedJsonlItem> = Vec::new();
+    let mut page_bytes: usize = 256;
+    let mut page_truncated = false;
+    let mut has_more = false;
+
+    let mut chunk = vec![0_u8; CHUNK_BYTES];
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_overflowed = false;
+    let mut line_start_offset = start_offset;
+    let mut cursor_pos = start_offset;
+    let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
+    let mut disk_seeked = false;
+
+    'scan: while cursor_pos < eof {
+        let n: usize;
+        let data_slice: &[u8];
+        if cursor_pos < head_end {
+            // Serve directly from already-charged `effective_head` with zero re-read!
+            let s = usize::try_from(cursor_pos).unwrap_or(0);
+            let e = usize::try_from(head_end).unwrap_or(effective_head.len());
+            data_slice = &effective_head[s..e];
+            n = data_slice.len();
+        } else {
+            if remaining_scan == 0 {
+                line_buf.clear();
+                line_overflowed = false;
+                page_truncated = true;
+                has_more = true;
+                break;
+            }
+            if !disk_seeked {
+                file.seek(SeekFrom::Start(cursor_pos))
+                    .map_err(|source| TranscriptError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                disk_seeked = true;
+            }
+            let remaining_file = usize::try_from(eof - cursor_pos).unwrap_or(CHUNK_BYTES);
+            let to_read = CHUNK_BYTES.min(remaining_file).min(remaining_scan);
+            let read_n =
+                file.read(&mut chunk[..to_read])
+                    .map_err(|source| TranscriptError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+            if read_n == 0 {
+                break;
+            }
+            remaining_scan -= read_n;
+            n = read_n;
+            data_slice = &chunk[..n];
+        }
+
+        let mut slice_start = 0_usize;
+        for idx in 0..n {
+            if data_slice[idx] == b'\n' {
+                let piece = &data_slice[slice_start..idx];
+                if !line_overflowed {
+                    if line_buf.len() + piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        line_buf.extend_from_slice(piece);
+                    } else {
+                        line_buf.clear();
+                        line_overflowed = true;
+                    }
+                }
+                let next_line_offset = cursor_pos + u64::try_from(idx + 1).unwrap_or(0);
+                let keep_going = process_completed_forward_line(
+                    driver,
+                    &line_buf,
+                    line_overflowed,
+                    line_start_offset,
+                    next_line_offset,
+                    true,
+                    skip_through_seq,
+                    limits,
+                    &mut title,
+                    &mut emitted,
+                    &mut page_bytes,
+                    &mut page_truncated,
+                    &mut has_more,
+                    warnings,
+                    warnings_truncated,
+                    parse_line,
+                );
+                line_buf.clear();
+                line_overflowed = false;
+                line_start_offset = next_line_offset;
+                slice_start = idx + 1;
+                if !keep_going {
+                    break 'scan;
+                }
+            }
+        }
+        if slice_start < n {
+            let tail_piece = &data_slice[slice_start..n];
+            if !line_overflowed {
+                if line_buf.len() + tail_piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                    line_buf.extend_from_slice(tail_piece);
+                } else {
+                    line_buf.clear();
+                    line_overflowed = true;
+                }
+            }
+        }
+        cursor_pos += u64::try_from(n).unwrap_or(0);
+        if cursor_pos >= head_end && cursor_pos < eof && remaining_scan == 0 {
+            // Stopped mid-line due to source scan cap: drop partial line cleanly.
+            line_buf.clear();
+            line_overflowed = false;
+            page_truncated = true;
+            has_more = true;
+            break;
+        }
+    }
+
+    if (!line_buf.is_empty() || line_overflowed) && cursor_pos == eof {
+        let _ = process_completed_forward_line(
+            driver,
+            &line_buf,
+            line_overflowed,
+            line_start_offset,
+            eof,
+            false,
+            skip_through_seq,
+            limits,
+            &mut title,
+            &mut emitted,
+            &mut page_bytes,
+            &mut page_truncated,
+            &mut has_more,
+            warnings,
+            warnings_truncated,
+            parse_line,
+        );
+    }
+
+    let next_cursor = if let Some(last) = emitted.last() {
+        Some(mint_jsonl_cursor(
+            driver,
+            &session.session_id,
+            header,
+            last,
+        )?)
+    } else {
+        None
+    };
+    let items = emitted.into_iter().map(|e| e.item).collect();
+    Ok(TranscriptPage {
+        contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+        session,
+        title,
+        transcript_status: TranscriptStatus::Available,
+        items,
+        page_truncated,
+        has_more,
+        next_cursor,
+        target_seq_matched: None,
+        warnings: std::mem::take(warnings),
+        warnings_truncated: *warnings_truncated,
+        observed_at: now_rfc3339(),
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn process_completed_forward_line<F>(
+    driver: &'static str,
+    raw_line: &[u8],
+    line_overflowed: bool,
+    line_start_offset: u64,
+    next_line_offset: u64,
+    terminated_by_newline: bool,
+    skip_through_seq: Option<u64>,
+    limits: TranscriptLimits,
+    title: &mut Option<String>,
+    emitted: &mut Vec<EmittedJsonlItem>,
+    page_bytes: &mut usize,
+    page_truncated: &mut bool,
+    has_more: &mut bool,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) -> bool
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    if line_start_offset > MAX_PRIMARY_POS {
+        *page_truncated = true;
+        *has_more = true;
+        return false;
+    }
+    if line_overflowed {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped JSONL line exceeding 8 MiB single-line parse bound",
+        );
+        return true;
+    }
+    let trimmed = trim_cr(raw_line);
+    if trimmed.iter().all(u8::is_ascii_whitespace) {
+        return true;
+    }
+    let parsed = parse_line(trimmed, line_start_offset);
+    if title.is_none() {
+        if let Some(t) = parsed.discovered_title {
+            *title = Some(t);
+        }
+    }
+    if parsed.malformed {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped malformed JSONL transcript record",
+        );
+        return true;
+    }
+    let total_blocks = parsed.blocks.len();
+    let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));
+    if total_blocks > capped_len {
+        *page_truncated = true;
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::LineItemsTruncated,
+            "truncated JSONL record exceeding 4096 sub-items",
+        );
+    }
+    let mut shared_tail: Option<Arc<[u8]>> = None;
+    for (ord_idx, block) in parsed.blocks.into_iter().take(capped_len).enumerate() {
+        let Ok(sub_ord) = u16::try_from(ord_idx) else {
+            break;
+        };
+        let Some(seq) = encode_seq(line_start_offset, u64::from(sub_ord)) else {
+            *page_truncated = true;
+            *has_more = true;
+            return false;
+        };
+        if skip_through_seq.is_some_and(|floor| seq <= floor) {
+            continue;
+        }
+        let item = materialize_raw_block(block, seq, limits.max_item_text_bytes);
+        let item_bytes = estimate_item_json_bytes(&item);
+        if emitted.len() >= limits.max_items
+            || (!emitted.is_empty()
+                && page_bytes.saturating_add(item_bytes) > limits.max_page_bytes)
+        {
+            *page_truncated = true;
+            *has_more = true;
+            return false;
+        }
+        if emitted.is_empty() && page_bytes.saturating_add(item_bytes) > limits.max_page_bytes {
+            *page_truncated = true;
+            *has_more = true;
+            return false;
+        }
+        *page_bytes += item_bytes;
+        let has_more_on_same_line = (ord_idx + 1) < capped_len;
+        let tail = shared_tail
+            .get_or_insert_with(|| build_line_window_tail(raw_line, terminated_by_newline))
+            .clone();
+        emitted.push(EmittedJsonlItem {
+            item,
+            line_offset: line_start_offset,
+            next_line_offset,
+            sub_ordinal: sub_ord,
+            has_more_on_same_line,
+            terminated_by_newline,
+            line_window_tail: tail,
+        });
+        if emitted.len() == limits.max_items && has_more_on_same_line {
+            *page_truncated = true;
+            *has_more = true;
+            return false;
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn paginate_tail<F>(
+    file: &mut File,
+    path: &Path,
+    effective_head: &[u8],
+    mut remaining_scan: usize,
+    eof: u64,
+    last_n: usize,
+    session: SessionRecord,
+    title: &mut Option<String>,
+    header: &FileHeaderDigest,
+    limits: TranscriptLimits,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) -> Result<TranscriptPage, TranscriptError>
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    let driver = session.driver;
+    let effective_n = last_n.min(limits.max_items);
+    let mut page_truncated = last_n > limits.max_items;
+
+    let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
+    let uncached_after_head = eof.saturating_sub(head_end);
+    let rem_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+
+    // Reserve 1 byte of `remaining_scan` for the `scan_floor - 1` line-start check
+    // whenever `scan_floor > head_end` so total physical reads never exceed budget.
+    let scan_floor = if uncached_after_head <= rem_u64 {
+        0_u64
+    } else if remaining_scan <= 1 {
+        eof
+    } else {
+        eof.saturating_sub(rem_u64 - 1)
+    };
+
+    let mut carry_newer: Vec<u8> = Vec::new();
+    let mut carry_overflowed = false;
+    let mut carry_end_offset = eof;
+    let mut carry_terminated = false;
+    let mut pos = eof;
+    let mut rev_items: Vec<EmittedJsonlItem> = Vec::new();
+    let mut earlier_exists = scan_floor > 0;
+
+    while pos > scan_floor {
+        let step = u64::try_from(CHUNK_BYTES)
+            .unwrap_or(65_536)
+            .min(pos - scan_floor);
+        let chunk_start = pos - step;
+        let step_usize = usize::try_from(step).unwrap_or(0);
+        let Some(buf) = read_exact_range_budgeted(
+            file,
+            path,
+            effective_head,
+            chunk_start,
+            step_usize,
+            &mut remaining_scan,
+        )?
+        else {
+            earlier_exists = true;
+            page_truncated = true;
+            break;
+        };
+
+        let mut seg_end = step_usize;
+        for idx in (0..step_usize).rev() {
+            if buf[idx] == b'\n' {
+                if seg_end == step_usize {
+                    let head_piece = &buf[idx + 1..step_usize];
+                    let line_start = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                    if line_start < carry_end_offset {
+                        let complete =
+                            combine_tail_pieces(head_piece, &carry_newer, carry_overflowed);
+                        collect_tail_line(
+                            driver,
+                            complete.as_deref(),
+                            line_start,
+                            carry_end_offset,
+                            carry_terminated,
+                            limits,
+                            title,
+                            &mut rev_items,
+                            &mut page_truncated,
+                            warnings,
+                            warnings_truncated,
+                            parse_line,
+                        );
+                    }
+                    carry_newer.clear();
+                    carry_overflowed = false;
+                } else {
+                    let line_start = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                    let line_end = chunk_start + u64::try_from(seg_end + 1).unwrap_or(0);
+                    let slice = &buf[idx + 1..seg_end];
+                    let line_opt = (slice.len() <= MAX_JSONL_LINE_BUFFER_BYTES).then_some(slice);
+                    collect_tail_line(
+                        driver,
+                        line_opt,
+                        line_start,
+                        line_end,
+                        true,
+                        limits,
+                        title,
+                        &mut rev_items,
+                        &mut page_truncated,
+                        warnings,
+                        warnings_truncated,
+                        parse_line,
+                    );
+                }
+                seg_end = idx;
+                carry_end_offset = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                carry_terminated = true;
+
+                if rev_items.len() > effective_n {
+                    earlier_exists = true;
+                    break;
+                }
+            }
+        }
+
+        if rev_items.len() > effective_n {
+            break;
+        }
+
+        let prefix = &buf[..seg_end];
+        if seg_end == step_usize {
+            if !carry_overflowed {
+                if prefix.len() + carry_newer.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                    let mut merged = Vec::with_capacity(prefix.len() + carry_newer.len());
+                    merged.extend_from_slice(prefix);
+                    merged.extend_from_slice(&carry_newer);
+                    carry_newer = merged;
+                } else {
+                    carry_newer.clear();
+                    carry_overflowed = true;
+                }
+            }
+        } else {
+            carry_end_offset = chunk_start + u64::try_from(seg_end + 1).unwrap_or(0);
+            carry_terminated = true;
+            carry_newer.clear();
+            if prefix.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                carry_newer.extend_from_slice(prefix);
+                carry_overflowed = false;
+            } else {
+                carry_overflowed = true;
+            }
+        }
+        pos = chunk_start;
+    }
+
+    if rev_items.len() <= effective_n && pos == scan_floor && scan_floor < eof {
+        let floor_is_line_start = if scan_floor == 0 {
+            true
+        } else if let Some(prev) = read_exact_range_budgeted(
+            file,
+            path,
+            effective_head,
+            scan_floor - 1,
+            1,
+            &mut remaining_scan,
+        )? {
+            prev[0] == b'\n'
+        } else {
+            page_truncated = true;
+            false
+        };
+        if floor_is_line_start && scan_floor < carry_end_offset {
+            let line_opt = (!carry_overflowed).then_some(carry_newer.as_slice());
+            collect_tail_line(
+                driver,
+                line_opt,
+                scan_floor,
+                carry_end_offset,
+                carry_terminated,
+                limits,
+                title,
+                &mut rev_items,
+                &mut page_truncated,
+                warnings,
+                warnings_truncated,
+                parse_line,
+            );
+        } else if !floor_is_line_start {
+            earlier_exists = true;
+        }
+        if scan_floor > 0 {
+            earlier_exists = true;
+        }
+    }
+
+    if rev_items.len() > effective_n {
+        earlier_exists = true;
+        if last_n > limits.max_items {
+            page_truncated = true;
+        }
+        rev_items.truncate(effective_n);
+    } else if rev_items.len() < last_n && scan_floor > 0 {
+        page_truncated = true;
+    }
+
+    let mut kept_rev: Vec<EmittedJsonlItem> = Vec::with_capacity(rev_items.len());
+    let mut page_bytes: usize = 256;
+    for candidate in rev_items {
+        let b = estimate_item_json_bytes(&candidate.item);
+        if page_bytes.saturating_add(b) > limits.max_page_bytes {
+            page_truncated = true;
+            earlier_exists = true;
+            break;
+        }
+        page_bytes += b;
+        kept_rev.push(candidate);
+    }
+    kept_rev.reverse();
+
+    let next_cursor = if let Some(last) = kept_rev.last() {
+        Some(mint_jsonl_cursor(
+            driver,
+            &session.session_id,
+            header,
+            last,
+        )?)
+    } else {
+        None
+    };
+    let items = kept_rev.into_iter().map(|e| e.item).collect();
+    Ok(TranscriptPage {
+        contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+        session,
+        title: title.clone(),
+        transcript_status: TranscriptStatus::Available,
+        items,
+        page_truncated,
+        has_more: earlier_exists,
+        next_cursor,
+        target_seq_matched: None,
+        warnings: std::mem::take(warnings),
+        warnings_truncated: *warnings_truncated,
+        observed_at: now_rfc3339(),
+    })
+}
+
+fn combine_tail_pieces<'a>(
+    head: &'a [u8],
+    tail: &'a [u8],
+    overflowed: bool,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if overflowed || head.len() + tail.len() > MAX_JSONL_LINE_BUFFER_BYTES {
+        return None;
+    }
+    if tail.is_empty() {
+        return Some(std::borrow::Cow::Borrowed(head));
+    }
+    if head.is_empty() {
+        return Some(std::borrow::Cow::Borrowed(tail));
+    }
+    let mut v = Vec::with_capacity(head.len() + tail.len());
+    v.extend_from_slice(head);
+    v.extend_from_slice(tail);
+    Some(std::borrow::Cow::Owned(v))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_tail_line<F>(
+    driver: &'static str,
+    raw_line_opt: Option<&[u8]>,
+    line_start_offset: u64,
+    next_line_offset: u64,
+    terminated_by_newline: bool,
+    limits: TranscriptLimits,
+    title: &mut Option<String>,
+    rev_items: &mut Vec<EmittedJsonlItem>,
+    page_truncated: &mut bool,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    if line_start_offset > MAX_PRIMARY_POS {
+        *page_truncated = true;
+        return;
+    }
+    let Some(raw_line) = raw_line_opt else {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped JSONL line exceeding 8 MiB single-line parse bound",
+        );
+        return;
+    };
+    let trimmed = trim_cr(raw_line);
+    if trimmed.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+    let parsed = parse_line(trimmed, line_start_offset);
+    if title.is_none() {
+        if let Some(t) = parsed.discovered_title {
+            *title = Some(t);
+        }
+    }
+    if parsed.malformed {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped malformed JSONL transcript record",
+        );
+        return;
+    }
+    let total_blocks = parsed.blocks.len();
+    let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));
+    if total_blocks > capped_len {
+        *page_truncated = true;
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::LineItemsTruncated,
+            "truncated JSONL record exceeding 4096 sub-items",
+        );
+    }
+    let mut line_emitted = Vec::with_capacity(capped_len);
+    let mut shared_tail: Option<Arc<[u8]>> = None;
+    for (ord_idx, block) in parsed.blocks.into_iter().take(capped_len).enumerate() {
+        let Ok(sub_ord) = u16::try_from(ord_idx) else {
+            break;
+        };
+        let Some(seq) = encode_seq(line_start_offset, u64::from(sub_ord)) else {
+            *page_truncated = true;
+            break;
+        };
+        let item = materialize_raw_block(block, seq, limits.max_item_text_bytes);
+        let tail = shared_tail
+            .get_or_insert_with(|| build_line_window_tail(raw_line, terminated_by_newline))
+            .clone();
+        line_emitted.push(EmittedJsonlItem {
+            item,
+            line_offset: line_start_offset,
+            next_line_offset,
+            sub_ordinal: sub_ord,
+            has_more_on_same_line: (ord_idx + 1) < capped_len,
+            terminated_by_newline,
+            line_window_tail: tail,
+        });
+    }
+    for entry in line_emitted.into_iter().rev() {
+        rev_items.push(entry);
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn paginate_around<F>(
+    file: &mut File,
+    path: &Path,
+    effective_head: &[u8],
+    mut remaining_scan: usize,
+    eof: u64,
+    target_seq: u64,
+    session: SessionRecord,
+    title: &mut Option<String>,
+    header: &FileHeaderDigest,
+    limits: TranscriptLimits,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) -> Result<TranscriptPage, TranscriptError>
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    const TARGET_PROBE_SLICE_BYTES: usize = 256;
+
+    let driver = session.driver;
+    let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
+    let uncached_total = eof.saturating_sub(head_end);
+    let budget_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+
+    if eof > 0 && budget_u64 == 0 && head_end == 0 {
+        return Ok(TranscriptPage {
+            contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+            session,
+            title: title.clone(),
+            transcript_status: TranscriptStatus::Available,
+            items: Vec::new(),
+            page_truncated: true,
+            has_more: true,
+            next_cursor: None,
+            target_seq_matched: Some(false),
+            warnings: std::mem::take(warnings),
+            warnings_truncated: *warnings_truncated,
+            observed_at: now_rfc3339(),
+        });
+    }
+
+    // Fast path when the entire file fits within `effective_head` + `remaining_scan`.
+    if uncached_total <= budget_u64 {
+        let mut all: Vec<EmittedJsonlItem> = Vec::new();
+        let mut page_truncated = false;
+        let mut chunk = vec![0_u8; CHUNK_BYTES];
+        let mut line_buf: Vec<u8> = Vec::new();
+        let mut line_overflowed = false;
+        let mut pos = 0_u64;
+        let mut line_start = 0_u64;
+        let mut disk_seeked = false;
+
+        while pos < eof {
+            let n: usize;
+            let data_slice: &[u8];
+            if pos < head_end {
+                let s = usize::try_from(pos).unwrap_or(0);
+                let e = usize::try_from(head_end).unwrap_or(effective_head.len());
+                data_slice = &effective_head[s..e];
+                n = data_slice.len();
+            } else {
+                if remaining_scan == 0 {
+                    page_truncated = true;
+                    break;
+                }
+                if !disk_seeked {
+                    file.seek(SeekFrom::Start(pos))
+                        .map_err(|source| TranscriptError::Io {
+                            path: path.to_path_buf(),
+                            source,
+                        })?;
+                    disk_seeked = true;
+                }
+                let to_read = CHUNK_BYTES
+                    .min(usize::try_from(eof - pos).unwrap_or(CHUNK_BYTES))
+                    .min(remaining_scan);
+                let read_n =
+                    file.read(&mut chunk[..to_read])
+                        .map_err(|source| TranscriptError::Io {
+                            path: path.to_path_buf(),
+                            source,
+                        })?;
+                if read_n == 0 {
+                    break;
+                }
+                remaining_scan -= read_n;
+                n = read_n;
+                data_slice = &chunk[..n];
+            }
+
+            let mut slice_start = 0_usize;
+            for idx in 0..n {
+                if data_slice[idx] == b'\n' {
+                    let piece = &data_slice[slice_start..idx];
+                    if !line_overflowed {
+                        if line_buf.len() + piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                            line_buf.extend_from_slice(piece);
+                        } else {
+                            line_buf.clear();
+                            line_overflowed = true;
+                        }
+                    }
+                    let next_offset = pos + u64::try_from(idx + 1).unwrap_or(0);
+                    append_around_line(
+                        driver,
+                        &line_buf,
+                        line_overflowed,
+                        line_start,
+                        next_offset,
+                        true,
+                        limits,
+                        title,
+                        &mut all,
+                        &mut page_truncated,
+                        warnings,
+                        warnings_truncated,
+                        parse_line,
+                    );
+                    line_buf.clear();
+                    line_overflowed = false;
+                    line_start = next_offset;
+                    slice_start = idx + 1;
+                }
+            }
+            if slice_start < n {
+                let piece = &data_slice[slice_start..n];
+                if !line_overflowed {
+                    if line_buf.len() + piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        line_buf.extend_from_slice(piece);
+                    } else {
+                        line_buf.clear();
+                        line_overflowed = true;
+                    }
+                }
+            }
+            pos += u64::try_from(n).unwrap_or(0);
+        }
+
+        if (!line_buf.is_empty() || line_overflowed) && pos == eof {
+            append_around_line(
+                driver,
+                &line_buf,
+                line_overflowed,
+                line_start,
+                eof,
+                false,
+                limits,
+                title,
+                &mut all,
+                &mut page_truncated,
+                warnings,
+                warnings_truncated,
+                parse_line,
+            );
+        }
+
+        let (selected, exact_match, window_clipped, has_more_after) =
+            crate::select_around_window(&all, target_seq, limits, |e| &e.item);
+        if window_clipped {
+            page_truncated = true;
+        }
+        let has_more = has_more_after || pos < eof;
+        let next_cursor = if let Some(last) = selected.last() {
+            Some(mint_jsonl_cursor(
+                driver,
+                &session.session_id,
+                header,
+                last,
+            )?)
+        } else {
+            None
+        };
+        let target_seq_matched = Some(!selected.is_empty() && exact_match);
+        let items = selected.into_iter().map(|e| e.item).collect();
+        return Ok(TranscriptPage {
+            contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+            session,
+            title: title.clone(),
+            transcript_status: TranscriptStatus::Available,
+            items,
+            page_truncated,
+            has_more,
+            next_cursor,
+            target_seq_matched,
+            warnings: std::mem::take(warnings),
+            warnings_truncated: *warnings_truncated,
+            observed_at: now_rfc3339(),
+        });
+    }
+
+    // Bounded target-first outward expansion:
+    // 1) Start at `target_offset` (checking `target_offset - 1 == b'\n'` when
+    //    `target_offset > 0`) and allow Phase 1 to spend up to ALL of
+    //    `remaining_scan` in small `256`-byte slices until at least one complete
+    //    target/anchor item is emitted so a target record that fits in
+    //    `remaining_scan` is NEVER discarded as an incomplete trailing fragment.
+    // 2) Once the target/anchor item is emitted, split any leftover `remaining_scan`
+    //    between newer forward neighbors and older backward neighbors (`< target_offset`),
+    //    reusing any mid-line suffix without ever re-reading a byte.
+    if budget_u64 <= 1 && (target_seq >> 12).min(eof) >= head_end {
+        return Ok(TranscriptPage {
+            contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+            session,
+            title: title.clone(),
+            transcript_status: TranscriptStatus::Available,
+            items: Vec::new(),
+            page_truncated: true,
+            has_more: true,
+            next_cursor: None,
+            target_seq_matched: Some(false),
+            warnings: std::mem::take(warnings),
+            warnings_truncated: *warnings_truncated,
+            observed_at: now_rfc3339(),
+        });
+    }
+
+    let target_offset = (target_seq >> 12).min(eof);
+    let forward_goal = limits.max_items.saturating_add(1);
+    let older_goal = limits.max_items.max(1);
+    let has_enough_forward = |items: &[EmittedJsonlItem]| -> bool {
+        items.len() >= forward_goal
+            && items.iter().filter(|e| e.item.seq() > target_seq).count() >= limits.max_items
+    };
+    let max_older_uncached =
+        usize::try_from(target_offset.saturating_sub(head_end)).unwrap_or(usize::MAX);
+
+    let mut forward_items: Vec<EmittedJsonlItem> = Vec::new();
+    let mut page_truncated = false;
+    let mut newer_truncated = false;
+    let mut chunk = vec![0_u8; CHUNK_BYTES];
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_overflowed = false;
+
+    // If `target_offset` lands mid-line (`byte[target_offset - 1] != b'\n'`),
+    // capture `[target_offset .. first_nl]` into `mid_line_carry` so Phase 2
+    // backward scanning from `target_offset` can stitch the enclosing line with
+    // zero re-read bytes!
+    let mut mid_line_carry: Vec<u8> = Vec::new();
+    let mut mid_line_overflowed = false;
+    let mut mid_line_end = target_offset;
+    let mut mid_line_terminated = false;
+
+    let mut pos = if target_offset < eof {
+        target_offset.saturating_sub(1)
+    } else {
+        eof
+    };
+    let mut check_preceding_newline = target_offset > 0 && target_offset < eof;
+    let mut capturing_mid_line_suffix = false;
+    let mut line_start = target_offset;
+    let mut disk_seeked = false;
+    let mut reserved_for_older: Option<usize> = None;
+
+    'forward: while pos < eof {
+        if reserved_for_older.is_some() && has_enough_forward(&forward_items) {
+            newer_truncated = true;
+            break;
+        }
+
+        let n: usize;
+        let data_slice: &[u8];
+        if pos < head_end {
+            let s = usize::try_from(pos).unwrap_or(0);
+            let e = usize::try_from(head_end).unwrap_or(effective_head.len());
+            data_slice = &effective_head[s..e];
+            n = data_slice.len();
+        } else {
+            let reserve = reserved_for_older.unwrap_or(0);
+            let avail_forward = remaining_scan.saturating_sub(reserve);
+            if avail_forward == 0 {
+                line_buf.clear();
+                line_overflowed = false;
+                newer_truncated = true;
+                break;
+            }
+            if !disk_seeked {
+                file.seek(SeekFrom::Start(pos))
+                    .map_err(|source| TranscriptError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                disk_seeked = true;
+            }
+            let max_step = if reserved_for_older.is_none() {
+                // Before the anchor record completes, read in small slices so we
+                // don't needlessly consume leftover budget past the target's `\n`
+                // that could otherwise fund older backward context.
+                TARGET_PROBE_SLICE_BYTES
+            } else {
+                CHUNK_BYTES
+            };
+            let to_read = max_step
+                .min(usize::try_from(eof - pos).unwrap_or(CHUNK_BYTES))
+                .min(avail_forward);
+            let read_n =
+                file.read(&mut chunk[..to_read])
+                    .map_err(|source| TranscriptError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+            if read_n == 0 {
+                break;
+            }
+            remaining_scan -= read_n;
+            n = read_n;
+            data_slice = &chunk[..n];
+        }
+
+        let mut slice_start = 0_usize;
+        if check_preceding_newline && n > 0 {
+            check_preceding_newline = false;
+            if data_slice[0] == b'\n' {
+                line_start = pos + 1;
+            } else {
+                capturing_mid_line_suffix = true;
+            }
+            slice_start = 1;
+        }
+
+        if capturing_mid_line_suffix && slice_start < n {
+            if let Some(rel) = data_slice[slice_start..n].iter().position(|b| *b == b'\n') {
+                let nl_idx = slice_start + rel;
+                let suffix_piece = &data_slice[slice_start..nl_idx];
+                if !mid_line_overflowed {
+                    if mid_line_carry.len() + suffix_piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        mid_line_carry.extend_from_slice(suffix_piece);
+                    } else {
+                        mid_line_carry.clear();
+                        mid_line_overflowed = true;
+                    }
+                }
+                let next_off = pos + u64::try_from(nl_idx + 1).unwrap_or(0);
+                mid_line_end = next_off;
+                mid_line_terminated = true;
+                line_start = next_off;
+                slice_start = nl_idx + 1;
+                capturing_mid_line_suffix = false;
+            } else {
+                let suffix_piece = &data_slice[slice_start..n];
+                if !mid_line_overflowed {
+                    if mid_line_carry.len() + suffix_piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        mid_line_carry.extend_from_slice(suffix_piece);
+                    } else {
+                        mid_line_carry.clear();
+                        mid_line_overflowed = true;
+                    }
+                }
+                pos += u64::try_from(n).unwrap_or(0);
+                mid_line_end = pos;
+                continue;
+            }
+        }
+
+        let scan_from = slice_start;
+        for idx in scan_from..n {
+            if data_slice[idx] == b'\n' {
+                let piece = &data_slice[slice_start..idx];
+                if !line_overflowed {
+                    if line_buf.len() + piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        line_buf.extend_from_slice(piece);
+                    } else {
+                        line_buf.clear();
+                        line_overflowed = true;
+                    }
+                }
+                let next_offset = pos + u64::try_from(idx + 1).unwrap_or(0);
+                append_around_line(
+                    driver,
+                    &line_buf,
+                    line_overflowed,
+                    line_start,
+                    next_offset,
+                    true,
+                    limits,
+                    title,
+                    &mut forward_items,
+                    &mut page_truncated,
+                    warnings,
+                    warnings_truncated,
+                    parse_line,
+                );
+                line_buf.clear();
+                line_overflowed = false;
+                line_start = next_offset;
+                slice_start = idx + 1;
+
+                if reserved_for_older.is_none() && !forward_items.is_empty() {
+                    let forward_credit = n.saturating_sub(idx + 1);
+                    let symmetric_older = remaining_scan.saturating_add(forward_credit) / 2;
+                    reserved_for_older =
+                        Some(symmetric_older.min(remaining_scan).min(max_older_uncached));
+                }
+                if reserved_for_older.is_some() && has_enough_forward(&forward_items) {
+                    if next_offset < eof {
+                        newer_truncated = true;
+                    }
+                    pos = next_offset;
+                    break 'forward;
+                }
+            }
+        }
+        if !capturing_mid_line_suffix && slice_start < n {
+            let piece = &data_slice[slice_start..n];
+            if !line_overflowed {
+                if line_buf.len() + piece.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                    line_buf.extend_from_slice(piece);
+                } else {
+                    line_buf.clear();
+                    line_overflowed = true;
+                }
+            }
+        }
+        pos += u64::try_from(n).unwrap_or(0);
+    }
+
+    if !capturing_mid_line_suffix && (!line_buf.is_empty() || line_overflowed) && pos == eof {
+        append_around_line(
+            driver,
+            &line_buf,
+            line_overflowed,
+            line_start,
+            eof,
+            false,
+            limits,
+            title,
+            &mut forward_items,
+            &mut page_truncated,
+            warnings,
+            warnings_truncated,
+            parse_line,
+        );
+    } else if pos < eof {
+        newer_truncated = true;
+    }
+
+    // Phase 2: Backward context scan strictly before `target_offset`, reusing
+    // any `mid_line_carry` suffix captured at `target_offset` and spending up to
+    // the remaining `remaining_scan` budget (reserving 1 byte for `scan_floor - 1`
+    // line-start verification when `scan_floor > head_end`).
+    let mut older_rev_items: Vec<EmittedJsonlItem> = Vec::new();
+    let mut older_truncated = false;
+    if target_offset > 0 {
+        let uncached_before_target = target_offset.saturating_sub(head_end);
+        let rem_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+        let scan_floor = if uncached_before_target <= rem_u64 {
+            0_u64
+        } else if remaining_scan <= 1 {
+            target_offset
+        } else {
+            target_offset.saturating_sub(rem_u64 - 1)
+        };
+        if scan_floor > 0 {
+            older_truncated = true;
+        }
+
+        let mut carry_newer = mid_line_carry;
+        let mut carry_overflowed = mid_line_overflowed;
+        let mut carry_end_offset = if mid_line_terminated || mid_line_end > target_offset {
+            mid_line_end
+        } else {
+            target_offset
+        };
+        let mut carry_terminated = mid_line_terminated;
+        let mut bpos = target_offset;
+
+        while bpos > scan_floor {
+            let step = u64::try_from(CHUNK_BYTES)
+                .unwrap_or(65_536)
+                .min(bpos - scan_floor);
+            let chunk_start = bpos - step;
+            let step_usize = usize::try_from(step).unwrap_or(0);
+            let Some(buf) = read_exact_range_budgeted(
+                file,
+                path,
+                effective_head,
+                chunk_start,
+                step_usize,
+                &mut remaining_scan,
+            )?
+            else {
+                older_truncated = true;
+                break;
+            };
+
+            let mut seg_end = step_usize;
+            for idx in (0..step_usize).rev() {
+                if buf[idx] == b'\n' {
+                    if seg_end == step_usize {
+                        let head_piece = &buf[idx + 1..step_usize];
+                        let lstart = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                        if lstart < carry_end_offset {
+                            let complete =
+                                combine_tail_pieces(head_piece, &carry_newer, carry_overflowed);
+                            collect_tail_line(
+                                driver,
+                                complete.as_deref(),
+                                lstart,
+                                carry_end_offset,
+                                carry_terminated,
+                                limits,
+                                title,
+                                &mut older_rev_items,
+                                &mut page_truncated,
+                                warnings,
+                                warnings_truncated,
+                                parse_line,
+                            );
+                        }
+                        carry_newer.clear();
+                        carry_overflowed = false;
+                    } else {
+                        let lstart = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                        let lend = chunk_start + u64::try_from(seg_end + 1).unwrap_or(0);
+                        let slice = &buf[idx + 1..seg_end];
+                        let line_opt =
+                            (slice.len() <= MAX_JSONL_LINE_BUFFER_BYTES).then_some(slice);
+                        collect_tail_line(
+                            driver,
+                            line_opt,
+                            lstart,
+                            lend,
+                            true,
+                            limits,
+                            title,
+                            &mut older_rev_items,
+                            &mut page_truncated,
+                            warnings,
+                            warnings_truncated,
+                            parse_line,
+                        );
+                    }
+                    seg_end = idx;
+                    carry_end_offset = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                    carry_terminated = true;
+
+                    if older_rev_items.len() >= older_goal {
+                        if chunk_start + u64::try_from(idx).unwrap_or(0) > 0 {
+                            older_truncated = true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if older_rev_items.len() >= older_goal {
+                break;
+            }
+
+            let prefix = &buf[..seg_end];
+            if seg_end == step_usize {
+                if !carry_overflowed {
+                    if prefix.len() + carry_newer.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                        let mut merged = Vec::with_capacity(prefix.len() + carry_newer.len());
+                        merged.extend_from_slice(prefix);
+                        merged.extend_from_slice(&carry_newer);
+                        carry_newer = merged;
+                    } else {
+                        carry_newer.clear();
+                        carry_overflowed = true;
+                    }
+                }
+            } else {
+                carry_end_offset = chunk_start + u64::try_from(seg_end + 1).unwrap_or(0);
+                carry_terminated = true;
+                carry_newer.clear();
+                if prefix.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                    carry_newer.extend_from_slice(prefix);
+                    carry_overflowed = false;
+                } else {
+                    carry_overflowed = true;
+                }
+            }
+            bpos = chunk_start;
+        }
+
+        if older_rev_items.len() < older_goal && bpos == scan_floor && scan_floor < target_offset {
+            let floor_is_line_start = if scan_floor == 0 {
+                true
+            } else if let Some(prev) = read_exact_range_budgeted(
+                file,
+                path,
+                effective_head,
+                scan_floor - 1,
+                1,
+                &mut remaining_scan,
+            )? {
+                prev[0] == b'\n'
+            } else {
+                older_truncated = true;
+                false
+            };
+            if floor_is_line_start && scan_floor < carry_end_offset {
+                let line_opt = (!carry_overflowed).then_some(carry_newer.as_slice());
+                collect_tail_line(
+                    driver,
+                    line_opt,
+                    scan_floor,
+                    carry_end_offset,
+                    carry_terminated,
+                    limits,
+                    title,
+                    &mut older_rev_items,
+                    &mut page_truncated,
+                    warnings,
+                    warnings_truncated,
+                    parse_line,
+                );
+            } else if !floor_is_line_start {
+                older_truncated = true;
+            }
+        }
+    }
+
+    older_rev_items.reverse();
+    let mut all = older_rev_items;
+    all.extend(forward_items);
+
+    let (selected, exact_match, window_clipped, has_more_after) =
+        crate::select_around_window(&all, target_seq, limits, |e| &e.item);
+    if window_clipped || older_truncated || newer_truncated {
+        page_truncated = true;
+    }
+    let has_more = has_more_after || newer_truncated;
+    let next_cursor = if let Some(last) = selected.last() {
+        Some(mint_jsonl_cursor(
+            driver,
+            &session.session_id,
+            header,
+            last,
+        )?)
+    } else {
+        None
+    };
+    let target_seq_matched = Some(!selected.is_empty() && exact_match);
+    let items = selected.into_iter().map(|e| e.item).collect();
+    Ok(TranscriptPage {
+        contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+        session,
+        title: title.clone(),
+        transcript_status: TranscriptStatus::Available,
+        items,
+        page_truncated,
+        has_more,
+        next_cursor,
+        target_seq_matched,
+        warnings: std::mem::take(warnings),
+        warnings_truncated: *warnings_truncated,
+        observed_at: now_rfc3339(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_around_line<F>(
+    driver: &'static str,
+    raw_line: &[u8],
+    line_overflowed: bool,
+    line_start: u64,
+    next_offset: u64,
+    terminated_by_newline: bool,
+    limits: TranscriptLimits,
+    title: &mut Option<String>,
+    all: &mut Vec<EmittedJsonlItem>,
+    page_truncated: &mut bool,
+    warnings: &mut Vec<TranscriptWarning>,
+    warnings_truncated: &mut bool,
+    parse_line: &mut F,
+) where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    if line_start > MAX_PRIMARY_POS {
+        *page_truncated = true;
+        return;
+    }
+    if line_overflowed {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped JSONL line exceeding 8 MiB single-line parse bound",
+        );
+        return;
+    }
+    let trimmed = trim_cr(raw_line);
+    if trimmed.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+    let parsed = parse_line(trimmed, line_start);
+    if title.is_none() {
+        if let Some(t) = parsed.discovered_title {
+            *title = Some(t);
+        }
+    }
+    if parsed.malformed {
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::MalformedItemSkipped,
+            "skipped malformed JSONL transcript record",
+        );
+        return;
+    }
+    let total_blocks = parsed.blocks.len();
+    let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));
+    if total_blocks > capped_len {
+        *page_truncated = true;
+        push_warning(
+            warnings,
+            warnings_truncated,
+            driver,
+            TranscriptWarningCode::LineItemsTruncated,
+            "truncated JSONL record exceeding 4096 sub-items",
+        );
+    }
+    let mut shared_tail: Option<Arc<[u8]>> = None;
+    for (ord_idx, block) in parsed.blocks.into_iter().take(capped_len).enumerate() {
+        let Ok(sub_ord) = u16::try_from(ord_idx) else {
+            break;
+        };
+        let Some(seq) = encode_seq(line_start, u64::from(sub_ord)) else {
+            *page_truncated = true;
+            break;
+        };
+        let item = materialize_raw_block(block, seq, limits.max_item_text_bytes);
+        let tail = shared_tail
+            .get_or_insert_with(|| build_line_window_tail(raw_line, terminated_by_newline))
+            .clone();
+        all.push(EmittedJsonlItem {
+            item,
+            line_offset: line_start,
+            next_line_offset: next_offset,
+            sub_ordinal: sub_ord,
+            has_more_on_same_line: (ord_idx + 1) < capped_len,
+            terminated_by_newline,
+            line_window_tail: tail,
+        });
+    }
+}
+
+fn trim_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
