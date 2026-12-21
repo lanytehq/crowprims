@@ -200,7 +200,11 @@ declaration (`config/release/release-definition.json`,
   (In a two-step ceremony, run `make release-stage` first, inspect
   `dist/release/SHA256SUMS`, and then run `make release-sign`,
   `make release-upload` and `make release-publish` without re-running
-  `make release-clean`.)
+  `make release-clean`. If `make release` is interrupted after
+  `release-create-draft`, do not re-run `make release`; resume directly with
+  `make release-sign` (if not yet signed), `make release-upload` and
+  `make release-publish` — or if `dist/release` was cleaned, restage first with
+  `make release-download release-notes release-checksums`.)
   - Expected assets: `crowprims-X.Y.Z-{linux-amd64,linux-arm64,darwin-arm64}.tar.gz`,
     `crowprims-X.Y.Z-{windows-amd64,windows-arm64}.zip`,
     `crowprims-X.Y.Z-src.tar.gz`, `sbom-X.Y.Z.cdx.json`,
