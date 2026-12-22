@@ -5,6 +5,7 @@
 crowprims
 crowprims-store
 crowprims-sessions
+crowprims-transcripts
 crowprims-controllers
 crowprims-testkit
 crowprims-cli

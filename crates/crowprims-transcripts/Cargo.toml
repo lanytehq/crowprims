@@ -1,0 +1,34 @@
+[package]
+name = "crowprims-transcripts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Opt-in, stateless, read-only session transcript pagination and text search"
+
+[dependencies]
+crowprims-sessions.workspace = true
+crowprims-store.workspace = true
+percent-encoding.workspace = true
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+walkdir.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+crowprims-testkit.workspace = true
+jsonschema.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

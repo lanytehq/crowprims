@@ -49,6 +49,7 @@ languages:
       - crates/crowprims/Cargo.toml
       - crates/crowprims-store/Cargo.toml
       - crates/crowprims-sessions/Cargo.toml
+      - crates/crowprims-transcripts/Cargo.toml
       - crates/crowprims-controllers/Cargo.toml
       - crates/crowprims-cli/Cargo.toml
       - crates/crowprims-testkit/Cargo.toml

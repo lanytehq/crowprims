@@ -12,6 +12,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `crowprims-transcripts` (`publish = false`) Capability A (`read_transcript_page`):
+  stateless, read-only paginated normalized session transcript reader across all
+  five supported harnesses (`agy`, `opencode` `v1`/`v2`, `grok` 2.x `SQLite` and
+  1.x `JSONL`, `claude-code`, and `codex`) under strict `DDR-0004` file, table,
+  and key allowlists, IEEE-754-safe sequence identifiers (`seq <= 2^53 - 1`),
+  untrusted path-free cursors with `stale_cursor` and `transcript_unavailable`
+  reporting, and bounded `64 KiB` forward and `Tail` backward `JSONL` scans.
+
 ### Changed
 
 - Extracted content-free filesystem and `SQLite` store-admission primitives into
@@ -21,6 +31,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `-wal` and `-shm` sidecar re-verification, failing `SQLite` opens on
   non-`NotFound` `-shm` metadata errors, and refusing Windows
   `FILE_ATTRIBUTE_REPARSE_POINT` (`0x0400`) handles and paths.
+- `crowprims_store::open_readonly_wal_sqlite[_with_timeout]` (shared by
+  `crowprims-sessions` session listing/recovery and `crowprims-transcripts`) now
+  enforces zero-disk-write sidecar admission and memory-only temporary storage
+  (`PRAGMA temp_store = MEMORY`, `cache_size = -16384`, `mmap_size = 0`,
+  `threads = 0`), plus non-blocking Unix `O_NONBLOCK` and Windows
+  `FILE_SHARE_DELETE`-preserving flags on `open_nofollow_raw`: `SQLite` stores
+  with an unrecovered non-empty rollback `-journal` or an incomplete `-wal`/`-shm`
+  pair (non-empty `-wal` missing `-shm`, or orphaned `-shm` missing `-wal`) now
+  fail closed with a read-only `SQLite` error rather than touching disk (where
+  `v0.5.0` opened them via `SQLITE_OPEN_READ_ONLY`), `?immutable=1` is used only
+  when `-shm` is absent, and any WAL store with an existing `-shm` (including a
+  `0`-byte post-checkpoint `-wal`) opens via `?mode=ro&readonly_shm=1`.
 - `GrokSqliteDriver` (`grok-sqlite-v1`) pre-orders `recovery_census` candidate
   directories by `max(mtime(session.sqlite), mtime(session.sqlite-wal))`
   descending (with lexical session-identifier tie-breaking) under bounded

@@ -127,6 +127,65 @@ ancestors plus `O_NOFOLLOW` leaf opens:
   by human CLI output strip ANSI escapes, control characters, and Unicode BiDi
   format controls.
 
+### 4. Local Filesystem Threat-Model Boundary and Recorded Residuals
+
+- **Threat-model boundary:** Same-UID writers actively racing inside a harness
+  store directory during a read are out of scope for TOCTOU race-freedom. A
+  principal running with the user's own UID and write access to the harness
+  store already has direct read/write access to the user's transcript bytes.
+- **Enforced reader controls:** Within that boundary, `crowprims-transcripts`
+  observes without holding locks or files a running harness needs, and must:
+  1. Never follow a symbolic link or Windows reparse point out of the admitted
+     root (enforced via directory-descriptor-relative `O_NOFOLLOW` traversal on
+     Unix, handle-free `fs::symlink_metadata` `FILE_ATTRIBUTE_REPARSE_POINT`
+     checks without long-held ancestor handles on Windows, and `O_NOFOLLOW` /
+     `SQLITE_OPEN_NOFOLLOW` leaf opens; regular JSONL leaf opens on Windows use
+     `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`).
+  2. Never open a non-regular file it has observed via `lstat` / `statat`, and
+     use non-blocking open flags (`O_NONBLOCK`) on raw Unix opens so raced
+     writerless FIFOs cannot stall descriptor acquisition.
+  3. Stay strictly inside the per-harness file, table, and key allowlists.
+  4. Bound scanned source bytes, emitted items, serialized page bytes, `SQLite`
+     rows, `SQLite` VDBE virtual-machine instructions (`progress_handler` tied
+     to `max_source_scan_bytes`, zero worker threads, zero attached databases),
+     directory entries (counting rejected non-UTF-8 entries before name
+     filtering), and live-WAL busy wait (`250 ms`), while forcing all `SQLite`
+     ephemeral B-trees and `ORDER BY` sorters strictly into memory
+     (`PRAGMA temp_store = MEMORY`, verified `== 2`).
+  5. Write **zero** files, staging directories, temporary sort spills, hard
+     links, or sidecars anywhere on disk: `SQLite` stores open directly on the
+     real path through `crowprims_store::open_readonly_wal_sqlite_with_timeout`
+     with **zero** raw descriptors/handles of ours on `<db>`, `-wal`, `-shm`, or
+     `-journal` on both Unix and Windows (avoiding same-process POSIX `fcntl`
+     lock-drop hazards without link-count or fd-table machinery). `?immutable=1`
+     is used **only** when `-shm` is absent (`wal_len` absent or `0` bytes and
+     `journal_len` absent or `0` bytes); whenever both `-wal` (including a
+     `0`-byte `-wal` immediately after a live writer's `TRUNCATE` checkpoint or
+     pre-first-write `BEGIN IMMEDIATE`) and `-shm` exist, the store opens via
+     `?mode=ro&readonly_shm=1` so WAL read locks coordinate with live writers
+     while `-shm` is never opened read-write, created, truncated, or extended;
+     incomplete sidecar pairs (non-empty `-wal` missing `-shm`, or orphaned
+     `-shm` missing `-wal`) and non-empty rollback `-journal` files are refused
+     before `sqlite3_open_v2` so no `-shm` or `-wal` synthesis or journal
+     recovery ever touches disk. Regular files open through
+     `crowprims_store::open_regular_nofollow`. When directory or file identity
+     changes mid-open, the reader returns `SourceChangedDuringRead` (or
+     `UnsafeSource` on a planted symlink, reparse point, or non-regular file;
+     `transcript_unavailable` when an optional transcript store representation
+     is absent).
+- **Recorded residuals:**
+  1. Same-UID or other authorized store writers may rename or mutate store files
+     during a read; the reader fails closed or reports identity change rather
+     than freezing a filesystem snapshot.
+  2. A store directory or file configured writable by another UID/GID is a host
+     permission-hygiene residual; no mode-`0700` hard-link staging directory is
+     created in `v0.6.0`.
+  3. An ordinary JSONL filename hard-linked onto a live `<db>` or `<db>-shm`
+     inode requires a store-directory writer and falls under the same-UID writer
+     boundary above; no `st_nlink == 1` restriction is imposed, so concurrent
+     multi-process readers and user/backup hard-linked store files remain
+     supported.
+
 ## Consequences
 
 - `crowprims-sessions` consumers keep a strictly content-free dependency and

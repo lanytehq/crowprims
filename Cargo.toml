@@ -4,6 +4,7 @@ members = [
     "crates/crowprims",
     "crates/crowprims-store",
     "crates/crowprims-sessions",
+    "crates/crowprims-transcripts",
     "crates/crowprims-cli",
     "crates/crowprims-testkit",
     "crates/crowprims-controllers",
@@ -23,6 +24,7 @@ publish = false
 crowprims-sessions = { version = "0.5.0", path = "crates/crowprims-sessions" }
 crowprims-store = { version = "0.5.0", path = "crates/crowprims-store" }
 crowprims-testkit = { version = "0.5.0", path = "crates/crowprims-testkit" }
+crowprims-transcripts = { version = "0.5.0", path = "crates/crowprims-transcripts" }
 
 clap = { version = "4.5", features = ["derive"] }
 glob = { version = "0.3" }
@@ -30,6 +32,7 @@ jsonschema = { version = "0.30", default-features = false }
 libc = { version = "0.2" }
 percent-encoding = "2.3"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 same-file = "1.0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
