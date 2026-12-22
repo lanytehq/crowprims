@@ -14,6 +14,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `crowprims-transcripts` (`publish = false`) Capability B (`search_text`):
+  stateless, fair-budget human keyword/phrase search and empty-query browse
+  (`crowprims/session-text-search-report/v0`) delegating candidate enumeration
+  directly to `crowprims-sessions` without divergent directory traversal,
+  normalizing query terms (`1..=8` terms, `1..=256` UTF-8 bytes each) and
+  searchable session fields with Unicode `18.0.0` NFC (`icu_normalizer 2.4.0`,
+  `default-features = false`, zero new crates in `Cargo.lock`) followed by
+  Unicode `18.0.0` Simple Case Folding (`CaseFolding.txt` statuses `C` + `S`,
+  vendored at `crates/crowprims-transcripts/data/CaseFolding-18.0.0.txt`),
+  defaulting both `include_snippets` and `include_tool_payloads` to `false`, and
+  reporting per-harness coverage counts (`store_status`, `eligible_sessions`,
+  `inspected_sessions`, `skipped_budget_sessions`, `bytes_capped_sessions`,
+  `unavailable_sessions`, `discovery_truncated`) with cooperative `Cancellation`
+  and `max_elapsed_ms` enforcement.
+- `crowprims-cli` `transcript` and `search-text` subcommands with `--json` wire
+  contract output and full-field ANSI, control-character, and Unicode `BiDi`
+  format scrubbing across all rendered human output fields.
 - `crowprims-transcripts` (`publish = false`) Capability A (`read_transcript_page`):
   stateless, read-only paginated normalized session transcript reader across all
   five supported harnesses (`agy`, `opencode` `v1`/`v2`, `grok` 2.x `SQLite` and
@@ -24,6 +41,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Post-admission `SQLite` VDBE `progress_handler` budget interruptions
+  (`SQLITE_INTERRUPT`) on `grok-sqlite-v1` `cursorDiskKV` root and child blob
+  reads now return a schema-valid bounded truncated page (`page_truncated: true`,
+  `has_more: true`), matching `opencode-sqlite-v2` and `JSONL` scan-budget
+  truncation (`DDR-0004` §4).
 - Extracted content-free filesystem and `SQLite` store-admission primitives into
   an internal `crowprims-store` workspace crate (`publish = false`) with no
   `crowprims-sessions` public API change, and tightened read-only store

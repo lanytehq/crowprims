@@ -21,8 +21,8 @@ use crate::fs_pinned::AdmittedDir;
 use crate::{
     encode_seq, epoch_ms_to_rfc3339, estimate_item_json_bytes, materialize_raw_block, now_rfc3339,
     parse_rfc3339_normalized, push_warning, select_around_window, system_time_to_rfc3339, PageMode,
-    RawTurnBlock, TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage,
-    TranscriptPageRequest, TranscriptRoot, TranscriptStatus, TranscriptWarning,
+    PageReadStats, PageStop, RawTurnBlock, TranscriptError, TranscriptItem, TranscriptLimits,
+    TranscriptPage, TranscriptPageRequest, TranscriptRoot, TranscriptStatus, TranscriptWarning,
     TranscriptWarningCode, MAX_PRIMARY_POS, MAX_SUB_ITEMS_PER_RECORD,
     SESSION_TRANSCRIPT_PAGE_CONTRACT,
 };
@@ -49,6 +49,8 @@ struct EmittedGrokItem {
 pub(crate) fn try_read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<Option<TranscriptPage>, TranscriptError> {
     let Some(session_dir) = open_grok_session_dir(&request.root, &request.session_id)? else {
         return Ok(None);
@@ -65,10 +67,31 @@ pub(crate) fn try_read_page(
         }
     }
 
+    let initial_budget = request.limits.max_source_scan_bytes;
+    let mark_pre_admission_interrupt = |err: &TranscriptError, st: &mut PageReadStats| {
+        if matches!(
+            err,
+            TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                ..
+            } if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+        ) {
+            st.budget_exhausted = true;
+            st.scanned_source_bytes = initial_budget;
+        }
+    };
+
     let session_db = session_dir.path().join("session.sqlite");
     let mut conn = session_dir.open_sqlite_leaf_250ms("session.sqlite")?;
-    conn.install_scan_budget(request.limits.max_source_scan_bytes);
-    let (has_item_table, has_kv_table) = check_grok_tables(&conn, &session_db)?;
+    conn.install_scan_budget(initial_budget);
+    let (has_item_table, has_kv_table) = match check_grok_tables(&conn, &session_db) {
+        Ok(pair) => pair,
+        Err(err) => {
+            mark_pre_admission_interrupt(&err, stats);
+            return Err(err);
+        }
+    };
+    stats.scanned_source_bytes = 32_usize.min(initial_budget);
     let fs_updated = session_dir
         .leaf_modified_time("session.sqlite")
         .and_then(system_time_to_rfc3339);
@@ -94,7 +117,13 @@ pub(crate) fn try_read_page(
         )));
     }
 
-    let meta = read_allowlisted_item_table(&conn, &session_db)?;
+    let meta = match read_allowlisted_item_table(&conn, &session_db, initial_budget, stats) {
+        Ok(m) => m,
+        Err(err) => {
+            mark_pre_admission_interrupt(&err, stats);
+            return Err(err);
+        }
+    };
     if let Some(ref manifest_sid) = meta.manifest_session_id {
         if manifest_sid != &request.session_id {
             return Err(TranscriptError::SessionNotFound {
@@ -147,15 +176,34 @@ pub(crate) fn try_read_page(
 
     // Charge the root blob against the caller's `max_source_scan_bytes`
     // budget before loading it and carry its byte consumption into child pagination.
+    let root_budget = initial_budget.saturating_sub(stats.scanned_source_bytes);
+    if stats.budget_exhausted {
+        return Ok(Some(TranscriptPage {
+            contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+            session,
+            title: meta.title,
+            transcript_status: TranscriptStatus::Available,
+            items: Vec::new(),
+            page_truncated: true,
+            has_more: true,
+            next_cursor: None,
+            target_seq_matched: matches!(request.mode, PageMode::Around { .. }).then_some(false),
+            warnings: Vec::new(),
+            warnings_truncated: false,
+            observed_at: now_rfc3339(),
+        }));
+    }
     let root_bytes = match fetch_kv_blob_budgeted(
         &conn,
         &session_db,
         root_hex,
-        request.limits.max_source_scan_bytes,
+        root_budget,
         MAX_GROK_ROOT_BLOB_BYTES,
     )? {
         ChildBlobFetch::Loaded(b) => b,
         ChildBlobFetch::BudgetExceeded => {
+            stats.budget_exhausted = true;
+            stats.scanned_source_bytes = initial_budget;
             return Ok(Some(TranscriptPage {
                 contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
                 session,
@@ -181,7 +229,10 @@ pub(crate) fn try_read_page(
             )));
         }
     };
-    let initial_scanned_bytes = root_bytes.len();
+    stats.scanned_source_bytes = stats
+        .scanned_source_bytes
+        .saturating_add(root_bytes.len())
+        .min(initial_budget);
 
     let Some(turn_hashes) = parse_root_blob_field1_hashes(&root_bytes) else {
         return Ok(Some(TranscriptPage::unavailable(
@@ -199,10 +250,11 @@ pub(crate) fn try_read_page(
         meta.title,
         meta.default_model.as_deref(),
         &turn_hashes,
-        initial_scanned_bytes,
         &request.mode,
         validated_cursor,
         request.limits,
+        stop,
+        stats,
     )?;
     Ok(Some(page))
 }
@@ -292,20 +344,34 @@ struct GrokItemMeta {
 fn read_allowlisted_item_table(
     conn: &Connection,
     db_path: &Path,
+    initial_budget: usize,
+    stats: &mut PageReadStats,
 ) -> Result<GrokItemMeta, TranscriptError> {
-    let cap_plus_one = i64::try_from(MAX_ITEM_VALUE_BYTES + 1).unwrap_or(65_537);
-    let mut stmt = conn
+    let mut meta_stmt = conn
         .prepare(
-            "SELECT key, length(CAST(value AS BLOB)), substr(CAST(value AS BLOB), 1, ?1) \
+            "SELECT rowid, key, COALESCE(length(CAST(value AS BLOB)), 0) \
              FROM ItemTable \
-             WHERE key IN ('agentHost:sessionManifest', 'agentHost:listingProjection', 'agentHost:turnModel')",
+             WHERE key IN ('agentHost:sessionManifest', 'agentHost:listingProjection', 'agentHost:turnModel') \
+             ORDER BY CASE key \
+                 WHEN 'agentHost:sessionManifest' THEN 0 \
+                 WHEN 'agentHost:listingProjection' THEN 1 \
+                 ELSE 2 \
+             END",
         )
         .map_err(|source| TranscriptError::Sqlite {
             path: db_path.to_path_buf(),
             source,
         })?;
-    let mut rows = stmt
-        .query(params![cap_plus_one])
+    let mut data_stmt = conn
+        .prepare(
+            "SELECT substr(CAST(value AS BLOB), 1, ?1) FROM ItemTable WHERE rowid = ?2 LIMIT 1",
+        )
+        .map_err(|source| TranscriptError::Sqlite {
+            path: db_path.to_path_buf(),
+            source,
+        })?;
+    let mut rows = meta_stmt
+        .query([])
         .map_err(|source| TranscriptError::Sqlite {
             path: db_path.to_path_buf(),
             source,
@@ -315,63 +381,126 @@ fn read_allowlisted_item_table(
         path: db_path.to_path_buf(),
         source,
     })? {
-        let key: String = row.get(0).map_err(|source| TranscriptError::Sqlite {
+        let rowid: i64 = row.get(0).map_err(|source| TranscriptError::Sqlite {
             path: db_path.to_path_buf(),
             source,
         })?;
-        let raw_len: usize = row.get(1).map_err(|source| TranscriptError::Sqlite {
+        let key: String = row.get(1).map_err(|source| TranscriptError::Sqlite {
             path: db_path.to_path_buf(),
             source,
         })?;
+        let raw_len: usize = row.get(2).map_err(|source| TranscriptError::Sqlite {
+            path: db_path.to_path_buf(),
+            source,
+        })?;
+
+        let avail_before_row = initial_budget.saturating_sub(stats.scanned_source_bytes);
+        if avail_before_row < 32 {
+            stats.scanned_source_bytes = initial_budget;
+            stats.budget_exhausted = true;
+            if key == "agentHost:sessionManifest" {
+                return Err(sqlite_interrupt_err(db_path));
+            }
+            break;
+        }
+        stats.scanned_source_bytes += 32;
         if raw_len > MAX_ITEM_VALUE_BYTES {
+            let rem = initial_budget.saturating_sub(stats.scanned_source_bytes);
+            if raw_len > rem && key != "agentHost:sessionManifest" {
+                stats.scanned_source_bytes = initial_budget;
+                stats.budget_exhausted = true;
+            }
             continue;
         }
-        let raw_bytes: Vec<u8> = row.get(2).map_err(|source| TranscriptError::Sqlite {
-            path: db_path.to_path_buf(),
-            source,
-        })?;
-        let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&raw_bytes) else {
+        let avail = initial_budget.saturating_sub(stats.scanned_source_bytes);
+        if raw_len > avail {
+            stats.scanned_source_bytes = initial_budget;
+            stats.budget_exhausted = true;
+            if key == "agentHost:sessionManifest" {
+                return Err(sqlite_interrupt_err(db_path));
+            }
             continue;
-        };
-        match key.as_str() {
-            "agentHost:sessionManifest" => {
-                meta.manifest_session_id = obj
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                meta.manifest_version = obj.get("manifestVersion").and_then(Value::as_i64);
-                meta.latest_root_blob_id_hex = obj
-                    .get("latestRootBlobIdHex")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                meta.created_at = obj
-                    .get("createdAtMs")
-                    .and_then(Value::as_i64)
-                    .and_then(epoch_ms_to_rfc3339);
-            }
-            "agentHost:listingProjection" => {
-                meta.title = scrub_optional_title(obj.get("title").and_then(Value::as_str));
-                meta.updated_at = obj
-                    .get("updatedAtMs")
-                    .and_then(Value::as_i64)
-                    .and_then(epoch_ms_to_rfc3339);
-            }
-            "agentHost:turnModel" => {
-                meta.default_model = obj
-                    .get("modelId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            _ => {}
+        }
+        let fetch_len = i64::try_from(raw_len).unwrap_or(0);
+        let raw_bytes: Vec<u8> = data_stmt
+            .query_row(params![fetch_len, rowid], |r| r.get(0))
+            .optional()
+            .map_err(|source| TranscriptError::Sqlite {
+                path: db_path.to_path_buf(),
+                source,
+            })?
+            .unwrap_or_default();
+        stats.scanned_source_bytes = stats
+            .scanned_source_bytes
+            .saturating_add(raw_bytes.len().max(raw_len))
+            .min(initial_budget);
+        if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&raw_bytes) {
+            apply_allowlisted_item_object(&mut meta, &key, &obj);
         }
     }
     Ok(meta)
+}
+
+fn sqlite_interrupt_err(db_path: &Path) -> TranscriptError {
+    TranscriptError::Sqlite {
+        path: db_path.to_path_buf(),
+        source: rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            None,
+        ),
+    }
+}
+
+fn apply_allowlisted_item_object(
+    meta: &mut GrokItemMeta,
+    key: &str,
+    obj: &serde_json::Map<String, Value>,
+) {
+    match key {
+        "agentHost:sessionManifest" => {
+            meta.manifest_session_id = obj
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            meta.manifest_version = obj.get("manifestVersion").and_then(Value::as_i64);
+            meta.latest_root_blob_id_hex = obj
+                .get("latestRootBlobIdHex")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            meta.created_at = obj
+                .get("createdAtMs")
+                .and_then(Value::as_i64)
+                .and_then(epoch_ms_to_rfc3339);
+        }
+        "agentHost:listingProjection" => {
+            meta.title = scrub_optional_title(obj.get("title").and_then(Value::as_str));
+            meta.updated_at = obj
+                .get("updatedAtMs")
+                .and_then(Value::as_i64)
+                .and_then(epoch_ms_to_rfc3339);
+        }
+        "agentHost:turnModel" => {
+            meta.default_model = obj
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        _ => {}
+    }
 }
 
 enum ChildBlobFetch {
     Loaded(Vec<u8>),
     BudgetExceeded,
     Unavailable,
+}
+
+fn is_sqlite_interrupted_rusqlite(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi_err, _)
+            if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+    )
 }
 
 fn fetch_kv_blob_budgeted(
@@ -388,8 +517,11 @@ fn fetch_kv_blob_budgeted(
     let allowed = budget_bytes.min(hard_cap_bytes);
     let allowed_i64 = i64::try_from(allowed).unwrap_or(i64::MAX);
     // Project `CAST(value AS BLOB)` ONLY when `length <= allowed` so oversized
-    // blobs never copy payload bytes beyond `remaining_scan`.
-    let row: Option<(usize, Option<Vec<u8>>)> = conn
+    // blobs never copy payload bytes beyond `remaining_scan`. If the SQLite
+    // VDBE `progress_handler` interrupts an unindexed `cursorDiskKV` scan after
+    // session admission, surface `BudgetExceeded` so pagination returns a
+    // bounded truncated page consistent with OpenCode and JSONL drivers.
+    let row: Option<(usize, Option<Vec<u8>>)> = match conn
         .query_row(
             "SELECT length(CAST(value AS BLOB)), \
                     CASE WHEN length(CAST(value AS BLOB)) <= ?1 THEN CAST(value AS BLOB) ELSE NULL END \
@@ -398,10 +530,18 @@ fn fetch_kv_blob_budgeted(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|source| TranscriptError::Sqlite {
-            path: db_path.to_path_buf(),
-            source,
-        })?;
+    {
+        Ok(r) => r,
+        Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+            return Ok(ChildBlobFetch::BudgetExceeded);
+        }
+        Err(source) => {
+            return Err(TranscriptError::Sqlite {
+                path: db_path.to_path_buf(),
+                source,
+            });
+        }
+    };
     let Some((len, maybe_bytes)) = row else {
         return Ok(ChildBlobFetch::Unavailable);
     };
@@ -597,10 +737,11 @@ fn paginate_grok_turns(
     title: Option<String>,
     default_model: Option<&str>,
     turn_hashes: &[String],
-    initial_scanned_bytes: usize,
     mode: &PageMode,
     validated_cursor: Option<&CursorPayload>,
     limits: TranscriptLimits,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     let mut warnings: Vec<TranscriptWarning> = Vec::new();
     let mut warnings_truncated = false;
@@ -656,11 +797,16 @@ fn paginate_grok_turns(
         PageMode::Forward { .. } | PageMode::After { .. } => {
             let mut emitted: Vec<EmittedGrokItem> = Vec::new();
             let mut page_bytes: usize = 256;
-            let mut scanned_bytes: usize = initial_scanned_bytes;
             let mut page_truncated = false;
             let mut has_more = false;
 
             'turns: for (idx, hash_hex) in turn_hashes.iter().enumerate().skip(start_turn_idx) {
+                if stop.is_some_and(PageStop::should_stop) {
+                    stats.stopped_by_caller = true;
+                    page_truncated = true;
+                    has_more = true;
+                    break;
+                }
                 let turn_items = match load_one_grok_turn(
                     conn,
                     db_path,
@@ -668,13 +814,15 @@ fn paginate_grok_turns(
                     hash_hex,
                     default_model,
                     limits,
-                    &mut scanned_bytes,
+                    &mut stats.scanned_source_bytes,
                     &mut page_truncated,
                     &mut warnings,
                     &mut warnings_truncated,
                 )? {
                     LoadedTurn::Items(items) => items,
                     LoadedTurn::BudgetExceeded => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         page_truncated = true;
                         has_more = true;
                         break;
@@ -728,7 +876,6 @@ fn paginate_grok_turns(
         PageMode::Tail { last_n } => {
             let effective_n = (*last_n).min(limits.max_items);
             let mut page_truncated = *last_n > limits.max_items;
-            let mut scanned_bytes: usize = initial_scanned_bytes;
             let mut rev_items: Vec<EmittedGrokItem> = Vec::new();
             let mut earlier_exists = false;
 
@@ -741,13 +888,15 @@ fn paginate_grok_turns(
                     hash_hex,
                     default_model,
                     limits,
-                    &mut scanned_bytes,
+                    &mut stats.scanned_source_bytes,
                     &mut page_truncated,
                     &mut warnings,
                     &mut warnings_truncated,
                 )? {
                     LoadedTurn::Items(items) => items,
                     LoadedTurn::BudgetExceeded => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         earlier_exists = true;
                         if rev_items.len() < *last_n {
                             page_truncated = true;
@@ -832,7 +981,6 @@ fn paginate_grok_turns(
             let center_idx = usize::try_from(*target_seq >> 12)
                 .unwrap_or(usize::MAX)
                 .min(turn_hashes.len() - 1);
-            let mut scanned_bytes: usize = initial_scanned_bytes;
             let mut page_truncated = false;
             let mut hit_budget_left = false;
             let mut hit_budget_right = false;
@@ -844,13 +992,15 @@ fn paginate_grok_turns(
                 &turn_hashes[center_idx],
                 default_model,
                 limits,
-                &mut scanned_bytes,
+                &mut stats.scanned_source_bytes,
                 &mut page_truncated,
                 &mut warnings,
                 &mut warnings_truncated,
             )? {
                 LoadedTurn::Items(items) => items,
                 LoadedTurn::BudgetExceeded => {
+                    stats.budget_exhausted = true;
+                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                     return Ok(TranscriptPage {
                         contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
                         session,
@@ -899,7 +1049,7 @@ fn paginate_grok_turns(
                         &turn_hashes[l_idx],
                         default_model,
                         limits,
-                        &mut scanned_bytes,
+                        &mut stats.scanned_source_bytes,
                         &mut page_truncated,
                         &mut warnings,
                         &mut warnings_truncated,
@@ -910,6 +1060,8 @@ fn paginate_grok_turns(
                             next_left = l_idx.checked_sub(1);
                         }
                         LoadedTurn::BudgetExceeded => {
+                            stats.budget_exhausted = true;
+                            stats.scanned_source_bytes = limits.max_source_scan_bytes;
                             hit_budget_left = true;
                             page_truncated = true;
                         }
@@ -935,7 +1087,7 @@ fn paginate_grok_turns(
                         &turn_hashes[next_right],
                         default_model,
                         limits,
-                        &mut scanned_bytes,
+                        &mut stats.scanned_source_bytes,
                         &mut page_truncated,
                         &mut warnings,
                         &mut warnings_truncated,
@@ -947,6 +1099,8 @@ fn paginate_grok_turns(
                             next_right += 1;
                         }
                         LoadedTurn::BudgetExceeded => {
+                            stats.budget_exhausted = true;
+                            stats.scanned_source_bytes = limits.max_source_scan_bytes;
                             hit_budget_right = true;
                             page_truncated = true;
                         }
