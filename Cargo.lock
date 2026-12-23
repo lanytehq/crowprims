@@ -239,7 +239,11 @@ version = "0.5.0"
 dependencies = [
  "clap",
  "crowprims-sessions",
+ "crowprims-transcripts",
+ "jsonschema",
+ "rusqlite",
  "serde_json",
+ "tempfile",
  "time",
 ]
 
@@ -303,6 +307,7 @@ dependencies = [
  "crowprims-sessions",
  "crowprims-store",
  "crowprims-testkit",
+ "icu_normalizer",
  "jsonschema",
  "percent-encoding",
  "rusqlite",

@@ -9,7 +9,10 @@ pub(crate) mod opencode;
 
 use crate::cursor::CursorPayload;
 use crate::scrub::{clamp_optional_identifier, scrub_display_text};
-use crate::{TranscriptError, TranscriptPage, TranscriptPageRequest, MAX_TITLE_SCALARS};
+use crate::{
+    PageReadStats, PageStop, TranscriptError, TranscriptPage, TranscriptPageRequest,
+    MAX_TITLE_SCALARS,
+};
 use crowprims_sessions::{
     Compatibility, Harness, MetadataProvenance, SessionProvenance, SessionRecord, SessionSource,
     SourceKind, MAX_PATH_CHARS, MAX_VERSION_CHARS, SESSION_RECORD_CONTRACT,
@@ -128,17 +131,20 @@ pub(crate) fn json_value_to_preview(val: &Value) -> Option<String> {
 pub(crate) fn dispatch_read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     match request.harness {
-        Harness::Agy => agy::read_page(request, validated_cursor),
-        Harness::OpenCode => opencode::read_page(request, validated_cursor),
+        Harness::Agy => agy::read_page(request, validated_cursor, stop, stats),
+        Harness::OpenCode => opencode::read_page(request, validated_cursor, stop, stats),
         Harness::Grok => {
-            if let Some(page) = grok_sqlite::try_read_page(request, validated_cursor)? {
+            if let Some(page) = grok_sqlite::try_read_page(request, validated_cursor, stop, stats)?
+            {
                 return Ok(page);
             }
-            grok_legacy::read_page(request, validated_cursor)
+            grok_legacy::read_page(request, validated_cursor, stop, stats)
         }
-        Harness::ClaudeCode => claude::read_page(request, validated_cursor),
-        Harness::Codex => codex::read_page(request, validated_cursor),
+        Harness::ClaudeCode => claude::read_page(request, validated_cursor, stop, stats),
+        Harness::Codex => codex::read_page(request, validated_cursor, stop, stats),
     }
 }

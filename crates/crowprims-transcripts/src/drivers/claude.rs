@@ -14,8 +14,8 @@ use crate::drivers::{
 use crate::fs_pinned::{AdmittedDir, DirEntryKind};
 use crate::jsonl::{paginate_jsonl_file, ParsedJsonlLine};
 use crate::{
-    parse_rfc3339_normalized, system_time_to_rfc3339, PageMode, RawTurnBlock, TranscriptError,
-    TranscriptPage, TranscriptPageRequest, TranscriptRoot,
+    parse_rfc3339_normalized, system_time_to_rfc3339, PageMode, PageReadStats, PageStop,
+    RawTurnBlock, TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptRoot,
 };
 use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SourceKind};
 use serde_json::Value;
@@ -38,6 +38,8 @@ struct ClaudeHeaderMeta {
 pub(crate) fn read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -62,7 +64,8 @@ pub(crate) fn read_page(
         });
     };
 
-    let mut remaining_scan = request.limits.max_source_scan_bytes;
+    let initial_budget = request.limits.max_source_scan_bytes;
+    let mut remaining_scan = initial_budget;
     let is_unanchored_forward = matches!(request.mode, PageMode::Forward { after_cursor: None });
     let (header, prefetched_head) = probe_claude_header(
         &mut file,
@@ -70,6 +73,7 @@ pub(crate) fn read_page(
         is_unanchored_forward,
         &mut remaining_scan,
     )?;
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
     let fs_updated = file
         .metadata()
         .ok()
@@ -94,18 +98,22 @@ pub(crate) fn read_page(
         compatibility,
     )?;
 
-    paginate_jsonl_file(
+    let res = paginate_jsonl_file(
         file,
         &transcript_path,
         &prefetched_head,
-        remaining_scan,
+        &mut remaining_scan,
+        stop,
+        stats,
         session,
         header.title,
         &request.mode,
         validated_cursor,
         request.limits,
         |line, _| parse_claude_line(line),
-    )
+    );
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
+    res
 }
 
 fn open_claude_projects_dir(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, TranscriptError> {

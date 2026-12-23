@@ -15,8 +15,8 @@ use crate::drivers::{
 use crate::fs_pinned::{AdmittedDir, DirEntryKind};
 use crate::jsonl::{paginate_jsonl_file, ParsedJsonlLine};
 use crate::{
-    parse_rfc3339_normalized, system_time_to_rfc3339, RawTurnBlock, TranscriptError,
-    TranscriptPage, TranscriptPageRequest, TranscriptRoot,
+    parse_rfc3339_normalized, system_time_to_rfc3339, PageReadStats, PageStop, RawTurnBlock,
+    TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptRoot,
 };
 use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SourceKind};
 use serde_json::Value;
@@ -37,6 +37,8 @@ struct CodexVerifiedMeta {
 pub(crate) fn read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -55,13 +57,19 @@ pub(crate) fn read_page(
     // Verify line-1 `session_meta.payload.id` within `remaining_scan`,
     // retain the prefetched prefix bytes so header digest and forward pagination
     // never re-read them, and paginate using the SAME open `File` descriptor.
-    let mut remaining_scan = request.limits.max_source_scan_bytes;
-    let Some((file, rollout_path, meta, prefetched_head)) = find_and_open_verified_codex_rollout(
+    let initial_budget = request.limits.max_source_scan_bytes;
+    let mut remaining_scan = initial_budget;
+    let found = find_and_open_verified_codex_rollout(
         &sessions_dir,
         &request.session_id,
         &mut remaining_scan,
-    )?
-    else {
+    );
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
+    let Some((file, rollout_path, meta, prefetched_head)) = found? else {
+        if remaining_scan == 0 {
+            stats.budget_exhausted = true;
+            stats.scanned_source_bytes = initial_budget;
+        }
         return Err(TranscriptError::SessionNotFound {
             harness: Harness::Codex,
             session_id: request.session_id.clone(),
@@ -92,18 +100,22 @@ pub(crate) fn read_page(
         compatibility,
     )?;
 
-    paginate_jsonl_file(
+    let res = paginate_jsonl_file(
         file,
         &rollout_path,
         &prefetched_head,
-        remaining_scan,
+        &mut remaining_scan,
+        stop,
+        stats,
         session,
         None,
         &request.mode,
         validated_cursor,
         request.limits,
         |line, _| parse_codex_line(line),
-    )
+    );
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
+    res
 }
 
 fn open_codex_sessions_dir(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, TranscriptError> {

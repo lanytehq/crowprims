@@ -1,14 +1,33 @@
-//! Opt-in, stateless, read-only session transcript pagination (`crowprims-transcripts`).
+//! Opt-in, stateless, read-only session transcript pagination and text search
+//! (`crowprims-transcripts`).
 //!
 //! Per `DDR-0004`, this crate depends one-way on `crowprims-sessions` and
 //! `crowprims-store`, writes zero persisted indexes or sidecars, and enforces
 //! strict per-harness file, table, and key allowlists.
 
+mod case_folding_table;
 mod cursor;
 mod drivers;
 mod fs_pinned;
 mod jsonl;
 pub mod scrub;
+mod search;
+pub mod unicode_match;
+
+pub use search::{
+    search_text, CwdFilter, CwdFilterMode, HarnessSearchCoverage, MatchMode, SearchStoreStatus,
+    SessionLivenessFilter, TextSearchHit, TextSearchLimits, TextSearchMode, TextSearchReport,
+    TextSearchRequest, TextSearchRoot, DEFAULT_SEARCH_MAX_BYTES_PER_SESSION,
+    DEFAULT_SEARCH_MAX_CANDIDATES, DEFAULT_SEARCH_MAX_ELAPSED_MS, DEFAULT_SEARCH_MAX_RESULTS,
+    DEFAULT_SEARCH_MAX_SESSIONS_INSPECTED, DEFAULT_SEARCH_MAX_TOTAL_SCAN_BYTES,
+    HARD_SEARCH_MAX_CANDIDATES, HARD_SEARCH_MAX_ELAPSED_MS, HARD_SEARCH_MAX_RESULTS,
+    HARD_SEARCH_MAX_SESSIONS_INSPECTED, HARD_SEARCH_MAX_TOTAL_SCAN_BYTES, MAX_QUERY_TERMS,
+    MAX_QUERY_TERM_BYTES, SESSION_TEXT_SEARCH_REPORT_CONTRACT,
+};
+pub use unicode_match::{
+    normalize_for_match, simple_case_fold, CASE_FOLDING_18_0_0_SHA256, CASE_FOLD_MODE,
+    MAX_SNIPPET_SCALARS, UNICODE_VERSION,
+};
 
 use crate::cursor::decode_and_validate_cursor;
 use crate::scrub::{clamp_non_empty_identifier, clamp_optional_identifier, truncate_utf8_bytes};
@@ -484,6 +503,27 @@ impl From<crowprims_store::StoreError> for TranscriptError {
     }
 }
 
+pub(crate) struct PageStop<'a> {
+    pub(crate) cancellation: &'a crowprims_sessions::Cancellation,
+    pub(crate) deadline: Option<std::time::Instant>,
+}
+
+impl PageStop<'_> {
+    pub(crate) fn should_stop(&self) -> bool {
+        self.cancellation.is_cancelled()
+            || self
+                .deadline
+                .is_some_and(|dl| std::time::Instant::now() >= dl)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PageReadStats {
+    pub(crate) scanned_source_bytes: usize,
+    pub(crate) budget_exhausted: bool,
+    pub(crate) stopped_by_caller: bool,
+}
+
 /// Read one normalized, bounded transcript page for `(root, harness, session_id)`.
 ///
 /// # Errors
@@ -496,6 +536,15 @@ impl From<crowprims_store::StoreError> for TranscriptError {
 /// [`TranscriptError::Sqlite`] on underlying store read failures.
 pub fn read_transcript_page(
     request: &TranscriptPageRequest,
+) -> Result<TranscriptPage, TranscriptError> {
+    let mut stats = PageReadStats::default();
+    read_transcript_page_with_stats(request, None, &mut stats)
+}
+
+pub(crate) fn read_transcript_page_with_stats(
+    request: &TranscriptPageRequest,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     request.limits.validate()?;
     // OpenCode session IDs may contain `:` or `-`/`_`; path-segment harnesses forbid `:`.
@@ -538,7 +587,7 @@ pub fn read_transcript_page(
         }
     };
 
-    drivers::dispatch_read_page(request, validated_cursor.as_ref())
+    drivers::dispatch_read_page(request, validated_cursor.as_ref(), stop, stats)
 }
 
 pub(crate) const fn encode_seq(primary_pos: u64, sub_item_ordinal: u64) -> Option<u64> {

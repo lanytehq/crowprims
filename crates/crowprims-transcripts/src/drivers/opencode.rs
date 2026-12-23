@@ -18,12 +18,14 @@ use crate::drivers::{
     sanitize_working_directory, scrub_optional_title,
 };
 use crate::fs_pinned::{AdmittedDir, DirEntryKind};
+use crate::scrub::decode_utf8_byte_prefix;
 use crate::{
     encode_seq, epoch_ms_to_rfc3339, estimate_item_json_bytes, materialize_raw_block, now_rfc3339,
-    push_warning, select_around_window, system_time_to_rfc3339, PageMode, RawTurnBlock,
-    TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage, TranscriptPageRequest,
-    TranscriptRoot, TranscriptStatus, TranscriptWarning, TranscriptWarningCode, MAX_PRIMARY_POS,
-    MAX_SUB_ITEMS_PER_RECORD, SESSION_TRANSCRIPT_PAGE_CONTRACT,
+    push_warning, select_around_window, system_time_to_rfc3339, PageMode, PageReadStats, PageStop,
+    RawTurnBlock, TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage,
+    TranscriptPageRequest, TranscriptRoot, TranscriptStatus, TranscriptWarning,
+    TranscriptWarningCode, MAX_PRIMARY_POS, MAX_SUB_ITEMS_PER_RECORD,
+    SESSION_TRANSCRIPT_PAGE_CONTRACT,
 };
 use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SessionRecord, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Statement};
@@ -33,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 const DRIVER_ID: &str = "opencode-sqlite-v2";
 const MAX_SQLITE_JSON_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SESSION_FIELD_BYTES: i64 = 65_536;
+const MAX_SESSION_FIELD_BYTES: usize = 65_536;
 /// Minimum per-row metadata scan accounting so even 0-byte rows/parts cannot
 /// traverse or allocate unbounded metadata under a bounded `max_source_scan_bytes`.
 const MIN_SQLITE_ROW_OVERHEAD: usize = 32;
@@ -41,31 +43,37 @@ const MIN_SQLITE_ROW_OVERHEAD: usize = 32;
 pub(crate) const SQL_CHECK_OPENCODE_TABLES: &str =
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_v2', 'session_message', 'session_part', 'session', 'message', 'part')";
 
-const SQL_LOOKUP_SESSION_V2: &str = "SELECT substr(CAST(directory AS TEXT), 1, ?1), \
-            substr(CAST(version AS TEXT), 1, 256), \
-            time_created, \
-            time_updated \
-     FROM session_v2 WHERE id = ?2 LIMIT 1";
+const SQL_LOOKUP_SESSION_V2: &str = concat!(
+    "SELECT COALESCE(length(CAST(directory AS BLOB)), 0), ",
+    "substr(CAST(directory AS BLOB), 1, ?1), ",
+    "COALESCE(length(CAST(version AS BLOB)), 0), ",
+    "substr(CAST(version AS BLOB), 1, ?2), ",
+    "time_created, time_updated ",
+    "FROM session_v2 WHERE id = ?3 LIMIT 1"
+);
 
 const SQL_LOOKUP_SESSION_V2_TITLE: &str =
-    "SELECT substr(CAST(title AS TEXT), 1, ?1) FROM session_v2 WHERE id = ?2 LIMIT 1";
+    "SELECT COALESCE(length(CAST(title AS BLOB)), 0), substr(CAST(title AS BLOB), 1, ?1) FROM session_v2 WHERE id = ?2 LIMIT 1";
 
 const SQL_LOOKUP_SESSION_V2_MODEL: &str =
-    "SELECT substr(CAST(model AS TEXT), 1, 256) FROM session_v2 WHERE id = ?1 LIMIT 1";
+    "SELECT COALESCE(length(CAST(model AS BLOB)), 0), substr(CAST(model AS BLOB), 1, ?1) FROM session_v2 WHERE id = ?2 LIMIT 1";
 
 const SQL_PRAGMA_COLS_V2: &str = "PRAGMA table_info(session_v2)";
 
-const SQL_LOOKUP_SESSION_V1: &str = "SELECT substr(CAST(directory AS TEXT), 1, ?1), \
-            substr(CAST(version AS TEXT), 1, 256), \
-            time_created, \
-            time_updated \
-     FROM session WHERE id = ?2 LIMIT 1";
+const SQL_LOOKUP_SESSION_V1: &str = concat!(
+    "SELECT COALESCE(length(CAST(directory AS BLOB)), 0), ",
+    "substr(CAST(directory AS BLOB), 1, ?1), ",
+    "COALESCE(length(CAST(version AS BLOB)), 0), ",
+    "substr(CAST(version AS BLOB), 1, ?2), ",
+    "time_created, time_updated ",
+    "FROM session WHERE id = ?3 LIMIT 1"
+);
 
 const SQL_LOOKUP_SESSION_V1_TITLE: &str =
-    "SELECT substr(CAST(title AS TEXT), 1, ?1) FROM session WHERE id = ?2 LIMIT 1";
+    "SELECT COALESCE(length(CAST(title AS BLOB)), 0), substr(CAST(title AS BLOB), 1, ?1) FROM session WHERE id = ?2 LIMIT 1";
 
 const SQL_LOOKUP_SESSION_V1_MODEL: &str =
-    "SELECT substr(CAST(model AS TEXT), 1, 256) FROM session WHERE id = ?1 LIMIT 1";
+    "SELECT COALESCE(length(CAST(model AS BLOB)), 0), substr(CAST(model AS BLOB), 1, ?1) FROM session WHERE id = ?2 LIMIT 1";
 
 const SQL_PRAGMA_COLS_V1: &str = "PRAGMA table_info(session)";
 
@@ -255,9 +263,12 @@ fn empty_budget_truncated_page(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -274,17 +285,43 @@ pub(crate) fn read_page(
         });
     };
 
+    let initial_budget = request.limits.max_source_scan_bytes;
     let db_path = oc_dir.path().join(&db_filename);
     let mut conn = oc_dir.open_sqlite_leaf_250ms(&db_filename)?;
-    conn.install_scan_budget(request.limits.max_source_scan_bytes);
-    let present_tables = query_allowlisted_tables(&conn, &db_path)?;
-    let Some(meta) =
-        lookup_opencode_session(&conn, &db_path, &present_tables, &request.session_id)?
-    else {
-        return Err(TranscriptError::SessionNotFound {
-            harness: Harness::OpenCode,
-            session_id: request.session_id.clone(),
-        });
+    conn.install_scan_budget(initial_budget);
+    stats.scanned_source_bytes = MIN_SQLITE_ROW_OVERHEAD.min(initial_budget);
+    let present_tables = match query_allowlisted_tables(&conn, &db_path) {
+        Ok(t) => t,
+        Err(err) => {
+            if is_sqlite_interrupted_err(&err) {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = initial_budget;
+            }
+            return Err(err);
+        }
+    };
+    let meta = match lookup_opencode_session(
+        &conn,
+        &db_path,
+        &present_tables,
+        &request.session_id,
+        initial_budget,
+        stats,
+    ) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            return Err(TranscriptError::SessionNotFound {
+                harness: Harness::OpenCode,
+                session_id: request.session_id.clone(),
+            });
+        }
+        Err(err) => {
+            if is_sqlite_interrupted_err(&err) {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = initial_budget;
+            }
+            return Err(err);
+        }
     };
 
     let fs_updated = oc_dir
@@ -332,6 +369,15 @@ pub(crate) fn read_page(
             false,
         ));
     }
+    if stats.budget_exhausted {
+        return Ok(empty_budget_truncated_page(
+            session,
+            meta.title,
+            &request.mode,
+            Vec::new(),
+            false,
+        ));
+    }
 
     let page = match meta.generation {
         OpenCodeGeneration::V2 => paginate_v2(
@@ -344,6 +390,8 @@ pub(crate) fn read_page(
             &request.mode,
             validated_cursor,
             request.limits,
+            stop,
+            stats,
         )?,
         OpenCodeGeneration::V1 => paginate_v1(
             &conn,
@@ -354,6 +402,8 @@ pub(crate) fn read_page(
             &request.mode,
             validated_cursor,
             request.limits,
+            stop,
+            stats,
         )?,
     };
     Ok(page)
@@ -456,6 +506,8 @@ fn lookup_opencode_session(
     db_path: &Path,
     tables: &BTreeSet<String>,
     session_id: &str,
+    initial_budget: usize,
+    stats: &mut PageReadStats,
 ) -> Result<Option<OpenCodeSessionMeta>, TranscriptError> {
     if tables.contains("session_v2") {
         if let Some(meta) = query_one_session(
@@ -467,6 +519,8 @@ fn lookup_opencode_session(
             SQL_LOOKUP_SESSION_V2_MODEL,
             OpenCodeGeneration::V2,
             session_id,
+            initial_budget,
+            stats,
         )? {
             return Ok(Some(meta));
         }
@@ -481,6 +535,8 @@ fn lookup_opencode_session(
             SQL_LOOKUP_SESSION_V1_MODEL,
             OpenCodeGeneration::V1,
             session_id,
+            initial_budget,
+            stats,
         )? {
             return Ok(Some(meta));
         }
@@ -488,9 +544,16 @@ fn lookup_opencode_session(
     Ok(None)
 }
 
-type BaseSessionRow = (Option<String>, Option<String>, Option<i64>, Option<i64>);
+type BaseSessionRow = (
+    usize,
+    Option<Vec<u8>>,
+    usize,
+    Option<Vec<u8>>,
+    Option<i64>,
+    Option<i64>,
+);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn query_one_session(
     conn: &Connection,
     db_path: &Path,
@@ -500,59 +563,168 @@ fn query_one_session(
     sql_model: &str,
     generation: OpenCodeGeneration,
     session_id: &str,
+    initial_budget: usize,
+    stats: &mut PageReadStats,
 ) -> Result<Option<OpenCodeSessionMeta>, TranscriptError> {
+    let avail_before = initial_budget.saturating_sub(stats.scanned_source_bytes);
+    if avail_before < MIN_SQLITE_ROW_OVERHEAD {
+        stats.scanned_source_bytes = initial_budget;
+        stats.budget_exhausted = true;
+        return Err(TranscriptError::Sqlite {
+            path: db_path.to_path_buf(),
+            source: rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                None,
+            ),
+        });
+    }
+    stats.scanned_source_bytes += MIN_SQLITE_ROW_OVERHEAD;
+
+    let rem_base = initial_budget.saturating_sub(stats.scanned_source_bytes);
+    let ver_cap = 256_usize.min(rem_base);
+    let dir_cap = MAX_SESSION_FIELD_BYTES.min(rem_base.saturating_sub(ver_cap));
     let row: Option<BaseSessionRow> = conn
         .query_row(
             sql_base,
-            params![MAX_SESSION_FIELD_BYTES, session_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2).ok(), r.get(3).ok())),
+            params![
+                i64::try_from(dir_cap).unwrap_or(0),
+                i64::try_from(ver_cap).unwrap_or(0),
+                session_id
+            ],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4).ok(),
+                    r.get(5).ok(),
+                ))
+            },
         )
         .optional()
         .map_err(|source| TranscriptError::Sqlite {
             path: db_path.to_path_buf(),
             source,
         })?;
-    let Some((dir, ver, t_created, t_updated)) = row else {
+    let Some((raw_dir_len, raw_dir_bytes, raw_ver_len, raw_ver_bytes, t_created, t_updated)) = row
+    else {
         return Ok(None);
     };
 
-    let (has_title, has_model) = session_optional_columns(conn, db_path, sql_pragma_cols)?;
-    let title = if has_title {
-        let raw_title: Option<String> = conn
-            .query_row(
-                sql_title,
-                params![MAX_SESSION_FIELD_BYTES, session_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|source| TranscriptError::Sqlite {
-                path: db_path.to_path_buf(),
-                source,
-            })?
-            .flatten();
-        scrub_optional_title(raw_title.as_deref())
+    let raw_base_bytes = raw_dir_len.saturating_add(raw_ver_len);
+    if raw_base_bytes > rem_base {
+        stats.scanned_source_bytes = initial_budget;
+        stats.budget_exhausted = true;
+    } else {
+        stats.scanned_source_bytes += raw_base_bytes;
+    }
+
+    let working_directory = if raw_dir_len <= dir_cap {
+        raw_dir_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| sanitize_working_directory(Some(s)))
     } else {
         None
     };
+    let version = if raw_ver_len <= ver_cap {
+        raw_ver_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| sanitize_harness_version(Some(s)))
+    } else {
+        None
+    };
+
+    stats.scanned_source_bytes = stats
+        .scanned_source_bytes
+        .saturating_add(MIN_SQLITE_ROW_OVERHEAD)
+        .min(initial_budget);
+    let (has_title, has_model) = session_optional_columns(conn, db_path, sql_pragma_cols)?;
+
+    let title = if has_title {
+        let rem_title = initial_budget.saturating_sub(stats.scanned_source_bytes);
+        if rem_title == 0 {
+            stats.budget_exhausted = true;
+            None
+        } else {
+            let title_cap = MAX_SESSION_FIELD_BYTES.min(rem_title);
+            let title_row: Option<(usize, Option<Vec<u8>>)> = conn
+                .query_row(
+                    sql_title,
+                    params![i64::try_from(title_cap).unwrap_or(0), session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|source| TranscriptError::Sqlite {
+                    path: db_path.to_path_buf(),
+                    source,
+                })?;
+            if let Some((raw_title_len, raw_title_bytes)) = title_row {
+                if raw_title_len > rem_title {
+                    stats.scanned_source_bytes = initial_budget;
+                    stats.budget_exhausted = true;
+                } else {
+                    stats.scanned_source_bytes += raw_title_len;
+                }
+                scrub_optional_title(raw_title_bytes.as_deref().and_then(decode_utf8_byte_prefix))
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let default_model = if has_model {
-        let raw_model: Option<String> = conn
-            .query_row(sql_model, params![session_id], |r| r.get(0))
-            .optional()
-            .map_err(|source| TranscriptError::Sqlite {
-                path: db_path.to_path_buf(),
-                source,
-            })?
-            .flatten();
-        raw_model.filter(|s| !s.trim().is_empty())
+        let rem_model = initial_budget.saturating_sub(stats.scanned_source_bytes);
+        if rem_model == 0 {
+            stats.budget_exhausted = true;
+            None
+        } else {
+            let model_cap = 256_usize.min(rem_model);
+            let model_row: Option<(usize, Option<Vec<u8>>)> = conn
+                .query_row(
+                    sql_model,
+                    params![i64::try_from(model_cap).unwrap_or(0), session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|source| TranscriptError::Sqlite {
+                    path: db_path.to_path_buf(),
+                    source,
+                })?;
+            if let Some((raw_model_len, raw_model_bytes)) = model_row {
+                if raw_model_len > rem_model {
+                    stats.scanned_source_bytes = initial_budget;
+                    stats.budget_exhausted = true;
+                    None
+                } else {
+                    stats.scanned_source_bytes += raw_model_len;
+                    if raw_model_len <= model_cap {
+                        raw_model_bytes
+                            .as_deref()
+                            .and_then(|b| std::str::from_utf8(b).ok())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        }
     } else {
         None
     };
 
     Ok(Some(OpenCodeSessionMeta {
         generation,
-        working_directory: sanitize_working_directory(dir.as_deref()),
+        working_directory,
         title,
-        version: sanitize_harness_version(ver.as_deref()),
+        version,
         default_model,
         created_at: t_created.and_then(epoch_ms_to_rfc3339),
         updated_at: t_updated.and_then(epoch_ms_to_rfc3339),
@@ -772,6 +944,8 @@ fn paginate_v2(
     mode: &PageMode,
     validated_cursor: Option<&CursorPayload>,
     limits: TranscriptLimits,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     let mut warnings: Vec<TranscriptWarning> = Vec::new();
     let mut warnings_truncated = false;
@@ -787,6 +961,8 @@ fn paginate_v2(
     ) {
         Ok(flag) => flag,
         Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+            stats.budget_exhausted = true;
+            stats.scanned_source_bytes = limits.max_source_scan_bytes;
             return Ok(empty_budget_truncated_page(
                 session,
                 title,
@@ -865,6 +1041,8 @@ fn paginate_v2(
         {
             Ok(anchor) => anchor,
             Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 return Ok(empty_budget_truncated_page(
                     session,
                     title,
@@ -928,28 +1106,63 @@ fn paginate_v2(
 
             let mut emitted: Vec<EmittedOpenCodeItem> = Vec::new();
             let mut page_bytes: usize = 256;
-            let mut scanned_bytes: usize = 0;
             let mut page_truncated = false;
             let mut has_more = false;
 
-            let mut stmt = conn.prepare(SQL_STREAM_V2_META_FORWARD).map_err(|source| {
-                TranscriptError::Sqlite {
-                    path: db_path.to_path_buf(),
-                    source,
+            let mut stmt = match conn.prepare(SQL_STREAM_V2_META_FORWARD) {
+                Ok(s) => s,
+                Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                    stats.budget_exhausted = true;
+                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
+                    return Ok(empty_budget_truncated_page(
+                        session,
+                        title,
+                        mode,
+                        warnings,
+                        warnings_truncated,
+                    ));
                 }
-            })?;
-            let mut rows = stmt
-                .query(params![&session.session_id, start_seq_i64])
-                .map_err(|source| TranscriptError::Sqlite {
-                    path: db_path.to_path_buf(),
-                    source,
-                })?;
+                Err(source) => {
+                    return Err(TranscriptError::Sqlite {
+                        path: db_path.to_path_buf(),
+                        source,
+                    });
+                }
+            };
+            let mut rows = match stmt.query(params![&session.session_id, start_seq_i64]) {
+                Ok(r) => r,
+                Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                    stats.budget_exhausted = true;
+                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
+                    return Ok(empty_budget_truncated_page(
+                        session,
+                        title,
+                        mode,
+                        warnings,
+                        warnings_truncated,
+                    ));
+                }
+                Err(source) => {
+                    return Err(TranscriptError::Sqlite {
+                        path: db_path.to_path_buf(),
+                        source,
+                    });
+                }
+            };
 
             'msgs: loop {
+                if stop.is_some_and(PageStop::should_stop) {
+                    stats.stopped_by_caller = true;
+                    page_truncated = true;
+                    has_more = true;
+                    break 'msgs;
+                }
                 let row = match rows.next() {
                     Ok(Some(row)) => row,
                     Ok(None) => break,
                     Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         page_truncated = true;
                         has_more = true;
                         break 'msgs;
@@ -987,7 +1200,7 @@ fn paginate_v2(
                     time_created,
                     data_len,
                     limits,
-                    &mut scanned_bytes,
+                    &mut stats.scanned_source_bytes,
                     &mut page_truncated,
                     &mut warnings,
                     &mut warnings_truncated,
@@ -995,11 +1208,15 @@ fn paginate_v2(
                     Ok(MsgLoadOutcome::Items(items)) => items,
                     Ok(MsgLoadOutcome::SkippedInvalid) => continue,
                     Ok(MsgLoadOutcome::BudgetExceeded) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         page_truncated = true;
                         has_more = true;
                         break 'msgs;
                     }
                     Err(ref err) if is_sqlite_interrupted_err(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         page_truncated = true;
                         has_more = true;
                         break 'msgs;
@@ -1047,7 +1264,6 @@ fn paginate_v2(
         PageMode::Tail { last_n } => {
             let effective_n = (*last_n).min(limits.max_items);
             let mut page_truncated = *last_n > limits.max_items;
-            let mut scanned_bytes: usize = 0;
             let mut rev_items: Vec<EmittedOpenCodeItem> = Vec::new();
             let mut earlier_exists = false;
 
@@ -1069,6 +1285,8 @@ fn paginate_v2(
                     Ok(Some(row)) => row,
                     Ok(None) => break,
                     Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         earlier_exists = true;
                         if rev_items.len() < *last_n {
                             page_truncated = true;
@@ -1096,16 +1314,20 @@ fn paginate_v2(
                 .then_some(raw_msg_id.as_str());
 
                 if u64::try_from(raw_seq).is_ok_and(|pos| pos > MAX_PRIMARY_POS) {
-                    if scanned_bytes.saturating_add(MIN_SQLITE_ROW_OVERHEAD)
+                    if stats
+                        .scanned_source_bytes
+                        .saturating_add(MIN_SQLITE_ROW_OVERHEAD)
                         > limits.max_source_scan_bytes
                     {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         earlier_exists = true;
                         if rev_items.len() < *last_n {
                             page_truncated = true;
                         }
                         break;
                     }
-                    scanned_bytes += MIN_SQLITE_ROW_OVERHEAD;
+                    stats.scanned_source_bytes += MIN_SQLITE_ROW_OVERHEAD;
                     page_truncated = true;
                     continue;
                 }
@@ -1122,7 +1344,7 @@ fn paginate_v2(
                     time_created,
                     data_len,
                     limits,
-                    &mut scanned_bytes,
+                    &mut stats.scanned_source_bytes,
                     &mut page_truncated,
                     &mut warnings,
                     &mut warnings_truncated,
@@ -1130,6 +1352,8 @@ fn paginate_v2(
                     Ok(MsgLoadOutcome::Items(items)) => items,
                     Ok(MsgLoadOutcome::SkippedInvalid) => continue,
                     Ok(MsgLoadOutcome::BudgetExceeded) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         earlier_exists = true;
                         if rev_items.len() < *last_n {
                             page_truncated = true;
@@ -1137,6 +1361,8 @@ fn paginate_v2(
                         break;
                     }
                     Err(ref err) if is_sqlite_interrupted_err(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         earlier_exists = true;
                         if rev_items.len() < *last_n {
                             page_truncated = true;
@@ -1197,7 +1423,6 @@ fn paginate_v2(
                     source,
                 })?;
 
-            let mut scanned_bytes: usize = 0;
             let mut page_truncated = false;
             let mut left_msgs_rev: Vec<Vec<EmittedOpenCodeItem>> = Vec::new();
             let mut right_msgs: Vec<Vec<EmittedOpenCodeItem>> = Vec::new();
@@ -1246,7 +1471,7 @@ fn paginate_v2(
                                 time_created,
                                 data_len,
                                 limits,
-                                &mut scanned_bytes,
+                                &mut stats.scanned_source_bytes,
                                 &mut page_truncated,
                                 &mut warnings,
                                 &mut warnings_truncated,
@@ -1259,10 +1484,14 @@ fn paginate_v2(
                                 }
                                 Ok(MsgLoadOutcome::SkippedInvalid) => {}
                                 Ok(MsgLoadOutcome::BudgetExceeded) => {
+                                    stats.budget_exhausted = true;
+                                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                     hit_budget_right = true;
                                     page_truncated = true;
                                 }
                                 Err(ref err) if is_sqlite_interrupted_err(err) => {
+                                    stats.budget_exhausted = true;
+                                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                     hit_budget_right = true;
                                     page_truncated = true;
                                 }
@@ -1273,6 +1502,8 @@ fn paginate_v2(
                             right_exhausted = true;
                         }
                         Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                            stats.budget_exhausted = true;
+                            stats.scanned_source_bytes = limits.max_source_scan_bytes;
                             hit_budget_right = true;
                             page_truncated = true;
                         }
@@ -1314,7 +1545,7 @@ fn paginate_v2(
                                 time_created,
                                 data_len,
                                 limits,
-                                &mut scanned_bytes,
+                                &mut stats.scanned_source_bytes,
                                 &mut page_truncated,
                                 &mut warnings,
                                 &mut warnings_truncated,
@@ -1325,10 +1556,14 @@ fn paginate_v2(
                                 }
                                 Ok(MsgLoadOutcome::SkippedInvalid) => {}
                                 Ok(MsgLoadOutcome::BudgetExceeded) => {
+                                    stats.budget_exhausted = true;
+                                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                     hit_budget_left = true;
                                     page_truncated = true;
                                 }
                                 Err(ref err) if is_sqlite_interrupted_err(err) => {
+                                    stats.budget_exhausted = true;
+                                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                     hit_budget_left = true;
                                     page_truncated = true;
                                 }
@@ -1339,6 +1574,8 @@ fn paginate_v2(
                             left_exhausted = true;
                         }
                         Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                            stats.budget_exhausted = true;
+                            stats.scanned_source_bytes = limits.max_source_scan_bytes;
                             hit_budget_left = true;
                             page_truncated = true;
                         }
@@ -1492,6 +1729,8 @@ fn paginate_v1(
     mode: &PageMode,
     validated_cursor: Option<&CursorPayload>,
     limits: TranscriptLimits,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     let mut warnings: Vec<TranscriptWarning> = Vec::new();
     let mut warnings_truncated = false;
@@ -1505,6 +1744,8 @@ fn paginate_v1(
             }) {
                 Ok(n) => n,
                 Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                    stats.budget_exhausted = true;
+                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                     return Ok(empty_budget_truncated_page(
                         session,
                         title,
@@ -1530,6 +1771,7 @@ fn paginate_v1(
             title,
             default_model,
             limits,
+            stats,
             warnings,
             warnings_truncated,
         );
@@ -1543,6 +1785,8 @@ fn paginate_v1(
             }) {
                 Ok(n) => n,
                 Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                    stats.budget_exhausted = true;
+                    stats.scanned_source_bytes = limits.max_source_scan_bytes;
                     return Ok(empty_budget_truncated_page(
                         session,
                         title,
@@ -1605,7 +1849,6 @@ fn paginate_v1(
                 source,
             })?;
 
-        let mut scanned_bytes: usize = 0;
         let mut page_truncated = false;
         let mut left_msgs_rev: Vec<Vec<EmittedOpenCodeItem>> = Vec::new();
         let mut right_msgs: Vec<Vec<EmittedOpenCodeItem>> = Vec::new();
@@ -1654,7 +1897,7 @@ fn paginate_v1(
                             time_created,
                             data_len,
                             limits,
-                            &mut scanned_bytes,
+                            &mut stats.scanned_source_bytes,
                             &mut page_truncated,
                             &mut warnings,
                             &mut warnings_truncated,
@@ -1667,10 +1910,14 @@ fn paginate_v1(
                             }
                             Ok(MsgLoadOutcome::SkippedInvalid) => {}
                             Ok(MsgLoadOutcome::BudgetExceeded) => {
+                                stats.budget_exhausted = true;
+                                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                 hit_budget_right = true;
                                 page_truncated = true;
                             }
                             Err(ref err) if is_sqlite_interrupted_err(err) => {
+                                stats.budget_exhausted = true;
+                                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                 hit_budget_right = true;
                                 page_truncated = true;
                             }
@@ -1681,6 +1928,8 @@ fn paginate_v1(
                         right_exhausted = true;
                     }
                     Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         hit_budget_right = true;
                         page_truncated = true;
                     }
@@ -1723,7 +1972,7 @@ fn paginate_v1(
                             time_created,
                             data_len,
                             limits,
-                            &mut scanned_bytes,
+                            &mut stats.scanned_source_bytes,
                             &mut page_truncated,
                             &mut warnings,
                             &mut warnings_truncated,
@@ -1734,10 +1983,14 @@ fn paginate_v1(
                             }
                             Ok(MsgLoadOutcome::SkippedInvalid) => {}
                             Ok(MsgLoadOutcome::BudgetExceeded) => {
+                                stats.budget_exhausted = true;
+                                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                 hit_budget_left = true;
                                 page_truncated = true;
                             }
                             Err(ref err) if is_sqlite_interrupted_err(err) => {
+                                stats.budget_exhausted = true;
+                                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                                 hit_budget_left = true;
                                 page_truncated = true;
                             }
@@ -1748,6 +2001,8 @@ fn paginate_v1(
                         left_exhausted = true;
                     }
                     Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                        stats.budget_exhausted = true;
+                        stats.scanned_source_bytes = limits.max_source_scan_bytes;
                         hit_budget_left = true;
                         page_truncated = true;
                     }
@@ -1828,6 +2083,8 @@ fn paginate_v1(
         {
             Ok(anchor) => anchor,
             Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 return Ok(empty_budget_truncated_page(
                     session,
                     title,
@@ -1883,16 +2140,23 @@ fn paginate_v1(
 
     let mut emitted: Vec<EmittedOpenCodeItem> = Vec::new();
     let mut page_bytes: usize = 256;
-    let mut scanned_bytes: usize = 0;
     let mut page_truncated = false;
     let mut stopped_early = false;
 
     let mut current_ordinal = start_ordinal;
     'v1_loop: loop {
+        if stop.is_some_and(PageStop::should_stop) {
+            stats.stopped_by_caller = true;
+            page_truncated = true;
+            stopped_early = true;
+            break 'v1_loop;
+        }
         let row = match rows.next() {
             Ok(Some(row)) => row,
             Ok(None) => break,
             Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 page_truncated = true;
                 stopped_early = true;
                 break 'v1_loop;
@@ -1928,7 +2192,7 @@ fn paginate_v1(
             time_created,
             data_len,
             limits,
-            &mut scanned_bytes,
+            &mut stats.scanned_source_bytes,
             &mut page_truncated,
             &mut warnings,
             &mut warnings_truncated,
@@ -1936,11 +2200,15 @@ fn paginate_v1(
             Ok(MsgLoadOutcome::Items(items)) => items,
             Ok(MsgLoadOutcome::SkippedInvalid) => continue,
             Ok(MsgLoadOutcome::BudgetExceeded) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 page_truncated = true;
                 stopped_early = true;
                 break 'v1_loop;
             }
             Err(ref err) if is_sqlite_interrupted_err(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 page_truncated = true;
                 stopped_early = true;
                 break 'v1_loop;
@@ -2571,12 +2839,12 @@ fn paginate_v1_tail_with_total(
     title: Option<String>,
     default_model: Option<&str>,
     limits: TranscriptLimits,
+    stats: &mut PageReadStats,
     mut warnings: Vec<TranscriptWarning>,
     mut warnings_truncated: bool,
 ) -> Result<TranscriptPage, TranscriptError> {
     let effective_n = last_n.min(limits.max_items);
     let mut page_truncated = last_n > limits.max_items;
-    let mut scanned_bytes: usize = 0;
     let mut rev_items: Vec<EmittedOpenCodeItem> = Vec::new();
     let mut earlier_exists = false;
 
@@ -2599,6 +2867,8 @@ fn paginate_v1_tail_with_total(
             Ok(Some(row)) => row,
             Ok(None) => break,
             Err(ref err) if is_sqlite_interrupted_rusqlite(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 earlier_exists = true;
                 if rev_items.len() < last_n {
                     page_truncated = true;
@@ -2628,15 +2898,20 @@ fn paginate_v1_tail_with_total(
         rev_idx += 1;
 
         if primary_pos > MAX_PRIMARY_POS {
-            if scanned_bytes.saturating_add(MIN_SQLITE_ROW_OVERHEAD) > limits.max_source_scan_bytes
+            if stats
+                .scanned_source_bytes
+                .saturating_add(MIN_SQLITE_ROW_OVERHEAD)
+                > limits.max_source_scan_bytes
             {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 earlier_exists = true;
                 if rev_items.len() < last_n {
                     page_truncated = true;
                 }
                 break;
             }
-            scanned_bytes += MIN_SQLITE_ROW_OVERHEAD;
+            stats.scanned_source_bytes += MIN_SQLITE_ROW_OVERHEAD;
             page_truncated = true;
             continue;
         }
@@ -2651,7 +2926,7 @@ fn paginate_v1_tail_with_total(
             time_created,
             data_len,
             limits,
-            &mut scanned_bytes,
+            &mut stats.scanned_source_bytes,
             &mut page_truncated,
             &mut warnings,
             &mut warnings_truncated,
@@ -2659,6 +2934,8 @@ fn paginate_v1_tail_with_total(
             Ok(MsgLoadOutcome::Items(items)) => items,
             Ok(MsgLoadOutcome::SkippedInvalid) => continue,
             Ok(MsgLoadOutcome::BudgetExceeded) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 earlier_exists = true;
                 if rev_items.len() < last_n {
                     page_truncated = true;
@@ -2666,6 +2943,8 @@ fn paginate_v1_tail_with_total(
                 break;
             }
             Err(ref err) if is_sqlite_interrupted_err(err) => {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = limits.max_source_scan_bytes;
                 earlier_exists = true;
                 if rev_items.len() < last_n {
                     page_truncated = true;
@@ -2770,6 +3049,7 @@ mod tests {
             None,
             None,
             tight_limits,
+            &mut PageReadStats::default(),
             Vec::new(),
             false,
         )
@@ -2791,6 +3071,7 @@ mod tests {
             None,
             None,
             ample_limits,
+            &mut PageReadStats::default(),
             Vec::new(),
             false,
         )

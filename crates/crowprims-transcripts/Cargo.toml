@@ -13,6 +13,7 @@ description = "Opt-in, stateless, read-only session transcript pagination and te
 [dependencies]
 crowprims-sessions.workspace = true
 crowprims-store.workspace = true
+icu_normalizer.workspace = true
 percent-encoding.workspace = true
 rusqlite = { workspace = true, features = ["hooks", "limits"] }
 serde.workspace = true

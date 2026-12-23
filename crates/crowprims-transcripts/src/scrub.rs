@@ -53,7 +53,7 @@ fn strip_ansi_and_controls(raw: &str, single_line: bool) -> String {
             continue;
         }
         if single_line {
-            if ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ' {
+            if matches!(ch, '\r' | '\n' | '\t' | ' ' | '\u{2028}' | '\u{2029}') {
                 if !prev_space && !out.is_empty() {
                     out.push(' ');
                     prev_space = true;
@@ -185,6 +185,23 @@ pub fn clamp_optional_identifier(raw: Option<&str>, max_scalars: usize) -> Optio
         return None;
     }
     Some(truncate_scalars_cow(val, max_scalars))
+}
+
+/// Decode `bytes` when valid UTF-8, or decode its longest valid UTF-8 prefix
+/// when a byte-bounded slice (`substr(CAST(col AS BLOB), 1, cap)`) cut across a
+/// trailing multi-byte UTF-8 sequence. Returns `None` if invalid UTF-8 bytes
+/// occur earlier in the slice.
+pub(crate) fn decode_utf8_byte_prefix(bytes: &[u8]) -> Option<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(err) => {
+            if err.error_len().is_none() {
+                std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()
+            } else {
+                None
+            }
+        }
+    }
 }
 
 #[cfg(test)]

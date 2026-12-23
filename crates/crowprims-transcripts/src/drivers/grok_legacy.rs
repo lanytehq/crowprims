@@ -16,8 +16,8 @@ use crate::drivers::{
 use crate::fs_pinned::{AdmittedDir, DirEntryKind};
 use crate::jsonl::{paginate_jsonl_file, ParsedJsonlLine};
 use crate::{
-    parse_rfc3339_normalized, system_time_to_rfc3339, RawTurnBlock, TranscriptError,
-    TranscriptPage, TranscriptPageRequest, TranscriptRoot,
+    parse_rfc3339_normalized, system_time_to_rfc3339, PageReadStats, PageStop, RawTurnBlock,
+    TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptRoot,
 };
 use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SourceKind};
 use percent_encoding::percent_decode_str;
@@ -32,6 +32,8 @@ const MAX_DIR_SCAN_ENTRIES: usize = 16_384;
 pub(crate) fn read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -64,9 +66,11 @@ pub(crate) fn read_page(
     let summary_path = session_dir.path().join("summary.json");
     let chat_path = session_dir.path().join("chat_history.jsonl");
 
-    let mut remaining_scan = request.limits.max_source_scan_bytes;
+    let initial_budget = request.limits.max_source_scan_bytes;
+    let mut remaining_scan = initial_budget;
     let (title, summary_created, summary_updated, summary_mtime, summary_exists) =
         read_optional_summary(&session_dir, &mut remaining_scan)?;
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
 
     let chat_file = match session_dir.open_regular_leaf("chat_history.jsonl") {
         Ok(f) => Some(f),
@@ -112,18 +116,22 @@ pub(crate) fn read_page(
         ));
     };
 
-    paginate_jsonl_file(
+    let res = paginate_jsonl_file(
         file,
         &chat_path,
         &[],
-        remaining_scan,
+        &mut remaining_scan,
+        stop,
+        stats,
         session,
         title,
         &request.mode,
         validated_cursor,
         request.limits,
         |line, _| parse_grok_legacy_line(line),
-    )
+    );
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
+    res
 }
 
 fn open_grok_legacy_root(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, TranscriptError> {

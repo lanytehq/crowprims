@@ -118,14 +118,28 @@ ancestors plus `O_NOFOLLOW` leaf opens:
 - **Zero-fork candidate selection and Unicode `18.0.0` matching:**
   `search_text` delegates candidate selection and empty-query browse directly to
   `crowprims-sessions`, normalizes text with Unicode `18.0.0` NFC
-  (`icu_normalizer 2.4.0`, runtime dependency of `crowprims-transcripts` only)
-  followed by Unicode `18.0.0` Simple Case Folding (`CaseFolding.txt` statuses
-  `C` + `S`), reports per-harness coverage counts, and defaults both
-  `include_snippets` and `include_tool_payloads` to `false`.
-- **Untrusted text handling:** JSON turn text fields are untrusted store text
-  bounded by `max_item_text_bytes`; `title`, `snippet`, and all fields rendered
-  by human CLI output strip ANSI escapes, control characters, and Unicode BiDi
-  format controls.
+  (`icu_normalizer = "=2.4.0"`, exact-pinned runtime dependency of
+  `crowprims-transcripts` only) followed by Unicode `18.0.0` Simple Case Folding
+  (`CaseFolding.txt` statuses `C` + `S`, vendored at
+  `crates/crowprims-transcripts/data/CaseFolding-18.0.0.txt` with SHA-256
+  `a004797658a457bec4dc11683e39f69249ea3b595b752dbea6721c4c9f587b0d` and
+  verified against the compiled table by unit test), pins `unicode_version` to
+  `"const": "18.0.0"` and `case_fold_mode` to `"const": "unicode_simple"` in
+  `schemas/crowprims/transcripts/v0/session-text-search-report.schema.json`,
+  reports per-harness coverage counts (`eligible_sessions == inspected_sessions + unavailable_sessions + skipped_budget_sessions`),
+  and defaults both `include_snippets` and `include_tool_payloads` to `false`.
+  Advancing either `icu_normalizer` or the vendored `CaseFolding-*.txt` table is
+  a coordinated contract change made together with the report schema's
+  `unicode_version` constant.
+- **Untrusted text handling and CLI query input:** JSON turn text fields are
+  untrusted store text bounded by `max_item_text_bytes`; `title`, `snippet`, and
+  all fields rendered by human CLI output strip ANSI escapes, control
+  characters, and Unicode BiDi format controls. On the CLI, `crowprims search-text --query <text>`
+  places the query string in the process argument vector (`argv`), which is
+  observable to local process-table inspection (`ps`) and interactive shell
+  history; `--query-stdin` reads a bounded non-empty query from standard input so
+  operators searching for sensitive strings (such as leaked credentials) can
+  avoid `argv` and shell-history exposure.
 
 ### 4. Local Filesystem Threat-Model Boundary and Recorded Residuals
 
@@ -151,7 +165,20 @@ ancestors plus `O_NOFOLLOW` leaf opens:
      directory entries (counting rejected non-UTF-8 entries before name
      filtering), and live-WAL busy wait (`250 ms`), while forcing all `SQLite`
      ephemeral B-trees and `ORDER BY` sorters strictly into memory
-     (`PRAGMA temp_store = MEMORY`, verified `== 2`).
+     (`PRAGMA temp_store = MEMORY`, verified `== 2`). Once session existence
+     and admission have succeeded (`opencode` `v1`/`v2` message/part queries and
+     `grok-sqlite-v1` `cursorDiskKV` root/child blob fetches; `agy` reads turns
+     from `transcript.jsonl` after closing `conversation_summaries.db`), a VDBE
+     `progress_handler` budget interruption (`SQLITE_INTERRUPT`) degrades to a
+     schema-valid bounded truncated page (`transcript_status: "available"`,
+     `page_truncated: true`, `has_more: true`), matching `JSONL` byte-budget
+     truncation; a pre-admission VDBE interruption while looking up session
+     existence or admission rows (`conversation_summaries`, `session_v2`/`session`,
+     or `ItemTable` manifest) surfaces `TranscriptError::Sqlite`
+     (`OperationInterrupted`) from `read_transcript_page` rather than
+     fabricating an `available` page for an unverified session, and is recorded
+     by multi-session `search_text` as a bounded scan cap (`bytes_capped_sessions`)
+     with a content-free warning.
   5. Write **zero** files, staging directories, temporary sort spills, hard
      links, or sidecars anywhere on disk: `SQLite` stores open directly on the
      real path through `crowprims_store::open_readonly_wal_sqlite_with_timeout`

@@ -3,10 +3,22 @@ use crowprims_sessions::{
     Cancellation, DiscoveryReport, DiscoveryRequest, DriverRegistry, Harness, IdentityMarker,
     IdentitySearchRequest, RecoveryCensusRequest, SearchLimits,
 };
+use crowprims_transcripts::scrub::{scrub_display_text, scrub_multiline_terminal_text};
+use crowprims_transcripts::{
+    read_transcript_page, search_text, CwdFilter, CwdFilterMode, MatchMode, PageMode,
+    SessionLivenessFilter, TextSearchLimits, TextSearchMode, TextSearchReport, TextSearchRequest,
+    TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage, TranscriptPageRequest,
+    TranscriptRoot, TranscriptStatus, DEFAULT_MAX_ITEMS, DEFAULT_MAX_ITEM_TEXT_BYTES,
+    DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_SOURCE_SCAN_BYTES, DEFAULT_SEARCH_MAX_BYTES_PER_SESSION,
+    DEFAULT_SEARCH_MAX_CANDIDATES, DEFAULT_SEARCH_MAX_ELAPSED_MS, DEFAULT_SEARCH_MAX_RESULTS,
+    DEFAULT_SEARCH_MAX_SESSIONS_INSPECTED, DEFAULT_SEARCH_MAX_TOTAL_SCAN_BYTES,
+    MAX_SNIPPET_SCALARS, MAX_TITLE_SCALARS,
+};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 #[derive(Parser)]
@@ -34,6 +46,10 @@ enum Command {
     Search(SearchArgs),
     /// Examine bounded session metadata using a structured recovery request.
     RecoveryCensus(RecoveryCensusArgs),
+    /// Read one bounded, normalized conversation transcript page for a session.
+    Transcript(TranscriptArgs),
+    /// Search or browse on-machine session text with fair per-harness budgets.
+    SearchText(SearchTextArgs),
 }
 
 #[derive(Args)]
@@ -119,6 +135,157 @@ struct DiscoveryArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum LivenessArg {
+    All,
+    Live,
+    Inactive,
+}
+
+impl From<LivenessArg> for SessionLivenessFilter {
+    fn from(value: LivenessArg) -> Self {
+        match value {
+            LivenessArg::All => Self::All,
+            LivenessArg::Live => Self::ObservedLiveOnly,
+            LivenessArg::Inactive => Self::InactiveOnly,
+        }
+    }
+}
+
+#[derive(Args)]
+struct TranscriptArgs {
+    /// Harness that owns the session identifier.
+    #[arg(value_enum)]
+    target_harness: HarnessArg,
+
+    /// Exact harness session identifier.
+    session_id: String,
+
+    /// Synthetic or actual home directory containing harness state.
+    #[arg(long, conflicts_with = "source_root")]
+    home: Option<PathBuf>,
+
+    /// Direct harness store root (mutually exclusive with --home).
+    #[arg(long)]
+    source_root: Option<PathBuf>,
+
+    /// Continue forward pagination strictly after this opaque cursor.
+    #[arg(long)]
+    cursor: Option<String>,
+
+    /// Poll incremental tail continuation strictly after this opaque cursor.
+    #[arg(long)]
+    after: Option<String>,
+
+    /// Center the page window around this sequence identifier (0..=2^53-1).
+    #[arg(long)]
+    around: Option<u64>,
+
+    /// Return the most recent `LAST_N` conversation items (1..=500).
+    #[arg(long)]
+    tail: Option<usize>,
+
+    /// Maximum conversation items returned in this page (1..=500).
+    #[arg(long, default_value_t = DEFAULT_MAX_ITEMS)]
+    max_items: usize,
+
+    /// Maximum UTF-8 bytes retained per item text or preview field (1..=262144).
+    #[arg(long, default_value_t = DEFAULT_MAX_ITEM_TEXT_BYTES)]
+    max_item_text_bytes: usize,
+
+    /// Maximum approximate serialized page size in bytes (512..=4194304).
+    #[arg(long, default_value_t = DEFAULT_MAX_PAGE_BYTES)]
+    max_page_bytes: usize,
+
+    /// Maximum source bytes scanned for this page request (1024..=134217728).
+    #[arg(long, default_value_t = DEFAULT_MAX_SOURCE_SCAN_BYTES)]
+    max_source_scan_bytes: usize,
+
+    /// Emit the complete transcript page as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+#[allow(clippy::struct_excessive_bools)]
+struct SearchTextArgs {
+    /// Optional query text (omit both --query and --query-stdin, or pass empty/whitespace to --query, for browse mode).
+    #[arg(long, conflicts_with = "query_stdin")]
+    query: Option<String>,
+
+    /// Read non-empty query text from standard input (avoids exposing sensitive search terms in process arguments).
+    #[arg(long)]
+    query_stdin: bool,
+
+    /// Match the trimmed query as a single contiguous phrase instead of all whitespace terms.
+    #[arg(long)]
+    phrase: bool,
+
+    /// Synthetic or actual home directory containing harness state.
+    #[arg(long)]
+    home: Option<PathBuf>,
+
+    /// Include only sessions matching this working directory.
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+
+    /// Require exact working-directory equality instead of subtree containment (requires --cwd).
+    #[arg(long)]
+    cwd_exact: bool,
+
+    /// Include sessions updated within this many hours. Zero disables the bound.
+    #[arg(long, default_value_t = 168)]
+    since_hours: u64,
+
+    /// Exclude sessions updated at or after this RFC 3339 timestamp.
+    #[arg(long)]
+    before: Option<String>,
+
+    /// Restrict discovery and search to one or more harnesses.
+    #[arg(long, value_enum)]
+    harness: Vec<HarnessArg>,
+
+    /// Filter candidates by observed process liveness.
+    #[arg(long, value_enum, default_value_t = LivenessArg::All)]
+    liveness: LivenessArg,
+
+    /// Include single-line scrubbed match snippets (default: off).
+    #[arg(long)]
+    snippets: bool,
+
+    /// Search `tool_call` `arguments_preview` and `tool_result` `output_preview` (default: off).
+    #[arg(long)]
+    include_tool_payloads: bool,
+
+    /// Maximum candidate sessions enumerated across selected harnesses (1..=10000).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_CANDIDATES)]
+    max_candidates: usize,
+
+    /// Maximum matching or browse rows returned (1..=1000).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_RESULTS)]
+    max_results: usize,
+
+    /// Maximum candidate sessions opened for transcript inspection (1..=10000).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_SESSIONS_INSPECTED)]
+    max_sessions_inspected: usize,
+
+    /// Maximum source bytes scanned per inspected session (1024..=134217728).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_BYTES_PER_SESSION)]
+    max_bytes_per_session: usize,
+
+    /// Maximum cumulative source bytes scanned across all sessions (1024..=1073741824).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_TOTAL_SCAN_BYTES)]
+    max_total_scan_bytes: usize,
+
+    /// Maximum wall-clock search time in milliseconds (1..=600000).
+    #[arg(long, default_value_t = DEFAULT_SEARCH_MAX_ELAPSED_MS)]
+    max_elapsed_ms: u64,
+
+    /// Emit the complete text-search report as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum HarnessArg {
     Agy,
     ClaudeCode,
@@ -171,6 +338,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Get(args) => get(args),
         Command::Search(args) => search(args),
         Command::RecoveryCensus(args) => recovery_census(&args),
+        Command::Transcript(args) => transcript(args),
+        Command::SearchText(args) => search_text_cmd(args),
     }
 }
 
@@ -374,6 +543,483 @@ fn parse_marker(value: &str) -> Result<IdentityMarker, String> {
         label: label.to_owned(),
         exact: exact.to_owned(),
     })
+}
+
+fn transcript(args: TranscriptArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let mode_count = u8::from(args.cursor.is_some())
+        + u8::from(args.after.is_some())
+        + u8::from(args.around.is_some())
+        + u8::from(args.tail.is_some());
+    if mode_count > 1 {
+        return Err(
+            "transcript pagination mode flags (--cursor, --after, --around, --tail) are mutually exclusive"
+                .into(),
+        );
+    }
+
+    let (root, redact_base) = if let Some(src) = args.source_root {
+        (TranscriptRoot::SourceRoot(src.clone()), src)
+    } else {
+        let home = match args.home {
+            Some(home) => home,
+            None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set; use --home")?),
+        };
+        (TranscriptRoot::Home(home.clone()), home)
+    };
+
+    let mode = if let Some(cursor) = args.cursor {
+        PageMode::Forward {
+            after_cursor: Some(cursor),
+        }
+    } else if let Some(cursor) = args.after {
+        PageMode::After { cursor }
+    } else if let Some(target_seq) = args.around {
+        PageMode::Around { target_seq }
+    } else if let Some(last_n) = args.tail {
+        PageMode::Tail { last_n }
+    } else {
+        PageMode::Forward { after_cursor: None }
+    };
+
+    let session_id_for_redact = args.session_id.clone();
+    let req = TranscriptPageRequest {
+        root,
+        harness: args.target_harness.into(),
+        session_id: args.session_id,
+        mode,
+        limits: TranscriptLimits {
+            max_items: args.max_items,
+            max_item_text_bytes: args.max_item_text_bytes,
+            max_page_bytes: args.max_page_bytes,
+            max_source_scan_bytes: args.max_source_scan_bytes,
+        },
+    };
+
+    let page = read_transcript_page(&req).map_err(|err| {
+        format_cli_transcript_error(&err, &redact_base, Some(&session_id_for_redact))
+    })?;
+
+    if args.json {
+        serde_json::to_writer_pretty(io::stdout().lock(), &page)?;
+        println!();
+    } else {
+        write_human_transcript_page(&page)?;
+    }
+
+    for warning in &page.warnings {
+        let msg = redact_token(
+            &redact_home(&warning.message, &redact_base),
+            Some(&session_id_for_redact),
+            "<session>",
+        );
+        eprintln!(
+            "crowprims: {}: {}",
+            scrub_display_text(warning.driver, 128),
+            scrub_display_text(&msg, 512)
+        );
+    }
+    Ok(())
+}
+
+fn transcript_status_str(status: TranscriptStatus) -> &'static str {
+    match status {
+        TranscriptStatus::Available => "available",
+        TranscriptStatus::TranscriptUnavailable => "transcript_unavailable",
+        TranscriptStatus::StaleCursor => "stale_cursor",
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_human_transcript_page(page: &TranscriptPage) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let clean_sid = scrub_display_text(&page.session.session_id, 256);
+    let clean_cwd = page.session.working_directory.as_deref().map_or_else(
+        || "-".to_owned(),
+        |p| scrub_display_text(&p.to_string_lossy(), 4096),
+    );
+    let clean_title = page.title.as_deref().map_or_else(
+        || "-".to_owned(),
+        |t| scrub_display_text(t, MAX_TITLE_SCALARS),
+    );
+    let clean_cursor = page
+        .next_cursor
+        .as_deref()
+        .map_or_else(|| "-".to_owned(), |c| scrub_display_text(c, 2048));
+
+    writeln!(
+        out,
+        "session\t{}\t{}\tstatus={}\tcwd={}\ttitle={}\titems={}\ttruncated={}\thas_more={}\tnext_cursor={}",
+        page.session.harness.as_str(),
+        clean_sid,
+        transcript_status_str(page.transcript_status),
+        clean_cwd,
+        clean_title,
+        page.items.len(),
+        page.page_truncated,
+        page.has_more,
+        clean_cursor
+    )?;
+
+    for item in &page.items {
+        match item {
+            TranscriptItem::User {
+                seq,
+                timestamp,
+                text,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                writeln!(out, "[{seq}] user ts={ts} truncated={content_truncated}")?;
+                let body = scrub_multiline_terminal_text(text);
+                if !body.is_empty() {
+                    writeln!(out, "{body}")?;
+                }
+            }
+            TranscriptItem::Assistant {
+                seq,
+                timestamp,
+                text,
+                model,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                let mdl = model
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |m| scrub_display_text(m, 256));
+                writeln!(
+                    out,
+                    "[{seq}] assistant ts={ts} model={mdl} truncated={content_truncated}"
+                )?;
+                let body = scrub_multiline_terminal_text(text);
+                if !body.is_empty() {
+                    writeln!(out, "{body}")?;
+                }
+            }
+            TranscriptItem::Reasoning {
+                seq,
+                timestamp,
+                summary_text,
+                redacted,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                writeln!(
+                    out,
+                    "[{seq}] reasoning ts={ts} redacted={redacted} truncated={content_truncated}"
+                )?;
+                if let Some(summary) = summary_text {
+                    let body = scrub_multiline_terminal_text(summary);
+                    if !body.is_empty() {
+                        writeln!(out, "{body}")?;
+                    }
+                }
+            }
+            TranscriptItem::ToolCall {
+                seq,
+                timestamp,
+                tool_name,
+                call_id,
+                arguments_preview,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                let tool = scrub_display_text(tool_name, 256);
+                let cid = call_id
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |c| scrub_display_text(c, 256));
+                writeln!(
+                    out,
+                    "[{seq}] tool_call ts={ts} tool={tool} call_id={cid} truncated={content_truncated}"
+                )?;
+                if let Some(args) = arguments_preview {
+                    let body = scrub_multiline_terminal_text(args);
+                    if !body.is_empty() {
+                        writeln!(out, "{body}")?;
+                    }
+                }
+            }
+            TranscriptItem::ToolResult {
+                seq,
+                timestamp,
+                tool_name,
+                call_id,
+                is_error,
+                output_preview,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                let tool = tool_name
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 256));
+                let cid = call_id
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |c| scrub_display_text(c, 256));
+                let err_flag = is_error.map_or_else(|| "-".to_owned(), |b| b.to_string());
+                writeln!(
+                    out,
+                    "[{seq}] tool_result ts={ts} tool={tool} call_id={cid} is_error={err_flag} truncated={content_truncated}"
+                )?;
+                if let Some(output) = output_preview {
+                    let body = scrub_multiline_terminal_text(output);
+                    if !body.is_empty() {
+                        writeln!(out, "{body}")?;
+                    }
+                }
+            }
+            TranscriptItem::SystemEvent {
+                seq,
+                timestamp,
+                event_kind,
+                detail,
+                content_truncated,
+            } => {
+                let ts = timestamp
+                    .as_deref()
+                    .map_or_else(|| "-".to_owned(), |t| scrub_display_text(t, 64));
+                let kind = scrub_display_text(event_kind, 128);
+                writeln!(
+                    out,
+                    "[{seq}] system_event ts={ts} kind={kind} truncated={content_truncated}"
+                )?;
+                if let Some(det) = detail {
+                    let body = scrub_multiline_terminal_text(det);
+                    if !body.is_empty() {
+                        writeln!(out, "{body}")?;
+                    }
+                }
+            }
+        }
+    }
+    out.flush()
+}
+
+fn search_text_cmd(args: SearchTextArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if args.cwd_exact && args.cwd.is_none() {
+        return Err("--cwd-exact requires --cwd".into());
+    }
+    let home = match args.home {
+        Some(home) => home,
+        None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set; use --home")?),
+    };
+    let since = modified_since(args.since_hours)?;
+    let before = match args.before.as_deref() {
+        Some(raw) => Some(
+            OffsetDateTime::parse(raw.trim(), &Rfc3339)
+                .map_err(|_| "--before must be a valid RFC 3339 timestamp")?,
+        ),
+        None => None,
+    };
+
+    let query = if args.query_stdin {
+        Some(read_query_from_stdin()?)
+    } else {
+        args.query
+    };
+
+    let mut req = TextSearchRequest::from_home(home.clone());
+    req.query = query;
+    req.match_mode = if args.phrase {
+        MatchMode::Phrase
+    } else {
+        MatchMode::AllTerms
+    };
+    req.harnesses = args
+        .harness
+        .into_iter()
+        .map(Into::into)
+        .collect::<BTreeSet<_>>();
+    req.working_directory = args.cwd.map(|path| CwdFilter {
+        path,
+        mode: if args.cwd_exact {
+            CwdFilterMode::Exact
+        } else {
+            CwdFilterMode::Subtree
+        },
+    });
+    req.modified_since = since;
+    req.before_exclusive = before;
+    req.liveness = args.liveness.into();
+    req.include_snippets = args.snippets;
+    req.include_tool_payloads = args.include_tool_payloads;
+    req.limits = TextSearchLimits {
+        max_candidates: args.max_candidates,
+        max_results: args.max_results,
+        max_sessions_inspected: args.max_sessions_inspected,
+        max_bytes_per_session: args.max_bytes_per_session,
+        max_total_scan_bytes: args.max_total_scan_bytes,
+        max_elapsed_ms: args.max_elapsed_ms,
+    };
+
+    let report = search_text(&req, &Cancellation::default())
+        .map_err(|err| format_cli_transcript_error(&err, &home, None))?;
+
+    if args.json {
+        serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+        println!();
+    } else {
+        write_human_text_search_report(&report, since, before)?;
+    }
+
+    for warning in &report.warnings {
+        eprintln!(
+            "crowprims: {}: {}",
+            scrub_display_text(warning.driver, 128),
+            scrub_display_text(&redact_home(&warning.message, &home), 512)
+        );
+    }
+    Ok(())
+}
+
+fn redact_token(message: &str, token: Option<&str>, placeholder: &str) -> String {
+    let Some(tok) = token.filter(|t| !t.is_empty()) else {
+        return message.to_owned();
+    };
+    message.replace(tok, placeholder)
+}
+
+fn format_cli_transcript_error(
+    err: &TranscriptError,
+    redact_base: &Path,
+    redact_session_id: Option<&str>,
+) -> String {
+    let raw = match err {
+        TranscriptError::InvalidRequest(msg) => format!("invalid transcript request: {msg}"),
+        TranscriptError::InvalidCursor(msg) => format!("invalid transcript cursor: {msg}"),
+        TranscriptError::SessionNotFound { harness, .. } => {
+            format!("session not found for harness {}", harness.as_str())
+        }
+        TranscriptError::UnsafeSource { path } => {
+            format!("refusing unsafe transcript source at {}", path.display())
+        }
+        TranscriptError::SourceChangedDuringRead { path } => {
+            format!(
+                "transcript source changed during read at {}",
+                path.display()
+            )
+        }
+        TranscriptError::Io { path, source } => {
+            format!(
+                "I/O error reading transcript source at {}: {source}",
+                path.display()
+            )
+        }
+        TranscriptError::Sqlite { path, source } => {
+            format!(
+                "SQLite error reading transcript source at {}: {source}",
+                path.display()
+            )
+        }
+    };
+    let home_redacted = redact_home(&raw, redact_base);
+    let fully_redacted = redact_token(&home_redacted, redact_session_id, "<session>");
+    scrub_display_text(&fully_redacted, 512)
+}
+
+fn text_search_mode_str(mode: TextSearchMode) -> &'static str {
+    match mode {
+        TextSearchMode::Browse => "browse",
+        TextSearchMode::AllTerms => "all_terms",
+        TextSearchMode::Phrase => "phrase",
+    }
+}
+
+const MAX_STDIN_QUERY_BYTES: usize = 4096;
+
+fn read_query_from_stdin() -> Result<String, &'static str> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    io::stdin()
+        .lock()
+        .take((MAX_STDIN_QUERY_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "failed to read query from standard input")?;
+    if buf.len() > MAX_STDIN_QUERY_BYTES {
+        return Err("--query-stdin input exceeds maximum query length");
+    }
+    let text = String::from_utf8(buf).map_err(|_| "--query-stdin input must be valid UTF-8")?;
+    let stripped = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    if stripped.trim().is_empty() {
+        return Err(
+            "--query-stdin received an empty query; omit both --query and --query-stdin for browse mode",
+        );
+    }
+    Ok(stripped.to_owned())
+}
+
+fn write_human_text_search_report(
+    report: &TextSearchReport,
+    since: Option<OffsetDateTime>,
+    before: Option<OffsetDateTime>,
+) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for hit in &report.hits {
+        let sid = scrub_display_text(&hit.session.session_id, 256);
+        let updated = hit
+            .session
+            .updated_at
+            .as_deref()
+            .map_or_else(|| "unknown".to_owned(), |u| scrub_display_text(u, 64));
+        let cwd = hit.session.working_directory.as_deref().map_or_else(
+            || "unknown".to_owned(),
+            |p| scrub_display_text(&p.to_string_lossy(), 4096),
+        );
+        let first_seq = hit
+            .first_match_seq
+            .map_or_else(|| "-".to_owned(), |s| s.to_string());
+        let title = hit.title.as_deref().map_or_else(
+            || "-".to_owned(),
+            |t| scrub_display_text(t, MAX_TITLE_SCALARS),
+        );
+        let snippet = hit.snippet.as_deref().map_or_else(
+            || "-".to_owned(),
+            |s| scrub_display_text(s, MAX_SNIPPET_SCALARS),
+        );
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            hit.session.harness.as_str(),
+            sid,
+            updated,
+            cwd,
+            transcript_status_str(hit.transcript_status),
+            hit.matched_turn_count,
+            first_seq,
+            title,
+            snippet
+        )?;
+    }
+    let since_str = since
+        .and_then(|dt| dt.format(&Rfc3339).ok())
+        .unwrap_or_else(|| "unbounded".to_owned());
+    let before_str = before
+        .and_then(|dt| dt.format(&Rfc3339).ok())
+        .unwrap_or_else(|| "unbounded".to_owned());
+    writeln!(
+        out,
+        "mode={} hits={} since={} before={} sessions_truncated={} results_truncated={} elapsed_limit={} cancelled={}",
+        text_search_mode_str(report.mode),
+        report.hits.len(),
+        since_str,
+        before_str,
+        report.sessions_truncated,
+        report.results_truncated,
+        report.elapsed_limit_reached,
+        report.cancelled
+    )?;
+    out.flush()
 }
 
 #[cfg(test)]

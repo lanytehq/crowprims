@@ -14,9 +14,11 @@ use crate::drivers::{
 };
 use crate::fs_pinned::AdmittedDir;
 use crate::jsonl::{paginate_jsonl_file, ParsedJsonlLine};
+use crate::scrub::decode_utf8_byte_prefix;
 use crate::{
-    parse_rfc3339_normalized, system_time_to_rfc3339, RawTurnBlock, TranscriptError,
-    TranscriptPage, TranscriptPageRequest, TranscriptRoot,
+    now_rfc3339, parse_rfc3339_normalized, system_time_to_rfc3339, PageMode, PageReadStats,
+    PageStop, RawTurnBlock, TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptRoot,
+    TranscriptStatus, SESSION_TRANSCRIPT_PAGE_CONTRACT,
 };
 use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SourceKind};
 use percent_encoding::percent_decode_str;
@@ -25,14 +27,22 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const DRIVER_ID: &str = "agy-sqlite-v1";
-const MAX_SUMMARY_FIELD_BYTES: i64 = 65_536;
+const MAX_SUMMARY_FIELD_BYTES: usize = 65_536;
+/// All 25 Unicode `White_Space` scalar values matched by Rust `str::trim()`.
+const UNICODE_WHITESPACE_CHARS: &str = "\t\n\x0B\x0C\r \u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\
+\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\
+\u{202F}\u{205F}\u{3000}";
 type AgySummaryRow = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
+    usize,
+    Option<Vec<u8>>,
+    usize,
+    Option<Vec<u8>>,
+    usize,
+    Option<Vec<u8>>,
     String,
     i64,
-    String,
+    usize,
+    usize,
 );
 
 struct AgySummaryMeta {
@@ -45,6 +55,8 @@ struct AgySummaryMeta {
 pub(crate) fn read_page(
     request: &TranscriptPageRequest,
     validated_cursor: Option<&CursorPayload>,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -60,17 +72,36 @@ pub(crate) fn read_page(
             session_id: request.session_id.clone(),
         });
     };
+    let initial_budget = request.limits.max_source_scan_bytes;
+    let mut remaining_scan = initial_budget;
     let summaries_db_path = store_dir.path().join("conversation_summaries.db");
-    let Some(meta) = lookup_top_level_summary(
+    let meta = match lookup_top_level_summary(
         &store_dir,
         &request.session_id,
-        request.limits.max_source_scan_bytes,
-    )?
-    else {
-        return Err(TranscriptError::SessionNotFound {
-            harness: Harness::Agy,
-            session_id: request.session_id.clone(),
-        });
+        initial_budget,
+        &mut remaining_scan,
+        stats,
+    ) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            return Err(TranscriptError::SessionNotFound {
+                harness: Harness::Agy,
+                session_id: request.session_id.clone(),
+            });
+        }
+        Err(err) => {
+            if matches!(
+                &err,
+                TranscriptError::Sqlite {
+                    source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                    ..
+                } if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+            ) {
+                stats.budget_exhausted = true;
+                stats.scanned_source_bytes = initial_budget;
+            }
+            return Err(err);
+        }
     };
 
     let updated = meta
@@ -134,19 +165,45 @@ pub(crate) fn read_page(
         }
     }
 
+    if remaining_scan == 0 {
+        return Ok(TranscriptPage {
+            contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
+            session: session_with_fs_time,
+            title: meta.title,
+            transcript_status: TranscriptStatus::Available,
+            items: Vec::new(),
+            page_truncated: true,
+            has_more: true,
+            next_cursor: None,
+            target_seq_matched: matches!(request.mode, PageMode::Around { .. }).then_some(false),
+            warnings: Vec::new(),
+            warnings_truncated: false,
+            observed_at: now_rfc3339(),
+        });
+    }
+
     let transcript_path = logs_dir.path().join("transcript.jsonl");
-    paginate_jsonl_file(
+    let mut res = paginate_jsonl_file(
         file,
         &transcript_path,
         &[],
-        request.limits.max_source_scan_bytes,
+        &mut remaining_scan,
+        stop,
+        stats,
         session_with_fs_time,
         meta.title,
         &request.mode,
         validated_cursor,
         request.limits,
         |line, _| parse_agy_transcript_line(line),
-    )
+    );
+    if stats.budget_exhausted {
+        if let Ok(ref mut page) = res {
+            page.page_truncated = true;
+        }
+    }
+    stats.scanned_source_bytes = initial_budget.saturating_sub(remaining_scan);
+    res
 }
 
 fn open_agy_store_dir(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, TranscriptError> {
@@ -174,14 +231,18 @@ fn open_agy_store_dir(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, Tran
 fn lookup_top_level_summary(
     store_dir: &AdmittedDir,
     session_id: &str,
-    max_source_scan_bytes: usize,
+    initial_budget: usize,
+    remaining_scan: &mut usize,
+    stats: &mut PageReadStats,
 ) -> Result<Option<AgySummaryMeta>, TranscriptError> {
     if !store_dir.check_optional_regular_leaf("conversation_summaries.db")? {
         return Ok(None);
     }
     let summaries_db = store_dir.path().join("conversation_summaries.db");
     let mut conn = store_dir.open_sqlite_leaf_250ms("conversation_summaries.db")?;
-    conn.install_scan_budget(max_source_scan_bytes);
+    conn.install_scan_budget(initial_budget);
+    *remaining_scan = remaining_scan.saturating_sub(32);
+    stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
     let has_table: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries')",
@@ -196,18 +257,33 @@ fn lookup_top_level_summary(
         return Ok(None);
     }
 
+    let modified_cap = 128_usize.min(*remaining_scan);
+    let rem_after_modified = remaining_scan.saturating_sub(modified_cap);
+    let title_cap = MAX_SUMMARY_FIELD_BYTES.min(rem_after_modified / 2);
+    let workspace_cap = MAX_SUMMARY_FIELD_BYTES.min(rem_after_modified.saturating_sub(title_cap));
+
     let row: Option<AgySummaryRow> = conn
         .query_row(
-            "SELECT substr(CAST(title AS TEXT), 1, ?1), \
-                    substr(CAST(workspace_uris AS TEXT), 1, ?1), \
-                    substr(CAST(last_modified_time AS TEXT), 1, 128), \
+            "SELECT COALESCE(length(CAST(title AS BLOB)), 0), \
+                    substr(CAST(title AS BLOB), 1, ?1), \
+                    COALESCE(length(CAST(workspace_uris AS BLOB)), 0), \
+                    substr(CAST(workspace_uris AS BLOB), 1, ?2), \
+                    COALESCE(length(CAST(last_modified_time AS BLOB)), 0), \
+                    substr(CAST(last_modified_time AS BLOB), 1, ?3), \
                     typeof(nesting_depth), \
                     CASE WHEN typeof(nesting_depth) = 'integer' THEN nesting_depth ELSE -1 END, \
-                    substr(CAST(COALESCE(parent_conversation_id, '') AS TEXT), 1, 512) \
+                    COALESCE(length(TRIM(CAST(COALESCE(parent_conversation_id, '') AS TEXT), ?5)), 0), \
+                    COALESCE(length(CAST(COALESCE(parent_conversation_id, '') AS BLOB)), 0) \
              FROM conversation_summaries \
-             WHERE conversation_id = ?2 \
+             WHERE conversation_id = ?4 \
              LIMIT 1",
-            params![MAX_SUMMARY_FIELD_BYTES, session_id],
+            params![
+                i64::try_from(title_cap).unwrap_or(0),
+                i64::try_from(workspace_cap).unwrap_or(0),
+                i64::try_from(modified_cap).unwrap_or(0),
+                session_id,
+                UNICODE_WHITESPACE_CHARS
+            ],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -216,6 +292,10 @@ fn lookup_top_level_summary(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             },
         )
@@ -225,25 +305,85 @@ fn lookup_top_level_summary(
             source,
         })?;
     drop(conn);
+    Ok(row.and_then(|summary_row| {
+        decode_agy_summary_row(
+            summary_row,
+            title_cap,
+            workspace_cap,
+            modified_cap,
+            initial_budget,
+            remaining_scan,
+            stats,
+        )
+    }))
+}
 
-    let Some((raw_title, raw_workspaces, raw_modified, depth_type, nesting_depth, parent_id)) = row
-    else {
-        return Ok(None);
-    };
+#[allow(clippy::too_many_arguments)]
+fn decode_agy_summary_row(
+    row: AgySummaryRow,
+    title_cap: usize,
+    workspace_cap: usize,
+    modified_cap: usize,
+    initial_budget: usize,
+    remaining_scan: &mut usize,
+    stats: &mut PageReadStats,
+) -> Option<AgySummaryMeta> {
+    let (
+        title_raw_len,
+        title_bytes,
+        workspace_raw_len,
+        workspace_bytes,
+        modified_raw_len,
+        modified_bytes,
+        depth_type,
+        nesting_depth,
+        trimmed_parent_len,
+        parent_raw_len,
+    ) = row;
+
+    let raw_row_bytes = title_raw_len
+        .saturating_add(workspace_raw_len)
+        .saturating_add(modified_raw_len)
+        .saturating_add(parent_raw_len);
+    if raw_row_bytes > *remaining_scan {
+        *remaining_scan = 0;
+        stats.scanned_source_bytes = initial_budget;
+        stats.budget_exhausted = true;
+    } else {
+        *remaining_scan -= raw_row_bytes;
+        stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
+    }
+    if title_raw_len > title_cap || workspace_raw_len > workspace_cap {
+        stats.budget_exhausted = true;
+    }
+
     let is_top_level_depth =
         depth_type == "null" || (depth_type == "integer" && nesting_depth == 0);
-    if !is_top_level_depth || !parent_id.trim().is_empty() {
-        return Ok(None);
+    if !is_top_level_depth || trimmed_parent_len > 0 {
+        return None;
     }
-    let working_directory = raw_workspaces
-        .as_deref()
-        .and_then(parse_first_workspace_uri);
-    let updated_at = raw_modified.as_deref().and_then(parse_rfc3339_normalized);
-    Ok(Some(AgySummaryMeta {
-        title: scrub_optional_title(raw_title.as_deref()),
+    let title_str = title_bytes.as_deref().and_then(decode_utf8_byte_prefix);
+    let working_directory = if workspace_raw_len <= workspace_cap {
+        workspace_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(parse_first_workspace_uri)
+    } else {
+        None
+    };
+    let updated_at = if modified_raw_len <= modified_cap {
+        modified_bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(parse_rfc3339_normalized)
+    } else {
+        None
+    };
+    Some(AgySummaryMeta {
+        title: scrub_optional_title(title_str),
         working_directory,
         updated_at,
-    }))
+    })
 }
 
 fn parse_first_workspace_uri(raw_json: &str) -> Option<PathBuf> {

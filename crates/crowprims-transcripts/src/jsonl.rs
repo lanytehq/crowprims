@@ -4,9 +4,9 @@
 use crate::cursor::{encode_cursor, sha256_hex, CursorAnchor, CursorPayload};
 use crate::{
     encode_seq, estimate_item_json_bytes, materialize_raw_block, now_rfc3339, push_warning,
-    PageMode, RawTurnBlock, TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPage,
-    TranscriptStatus, TranscriptWarning, TranscriptWarningCode, MAX_PRIMARY_POS,
-    MAX_SUB_ITEMS_PER_RECORD, SESSION_TRANSCRIPT_PAGE_CONTRACT,
+    PageMode, PageReadStats, PageStop, RawTurnBlock, TranscriptError, TranscriptItem,
+    TranscriptLimits, TranscriptPage, TranscriptStatus, TranscriptWarning, TranscriptWarningCode,
+    MAX_PRIMARY_POS, MAX_SUB_ITEMS_PER_RECORD, SESSION_TRANSCRIPT_PAGE_CONTRACT,
 };
 use crowprims_sessions::SessionRecord;
 use std::fs::File;
@@ -198,7 +198,9 @@ pub(crate) fn paginate_jsonl_file<F>(
     mut file: File,
     path: &Path,
     prefetched_head: &[u8],
-    mut remaining_scan: usize,
+    remaining_scan: &mut usize,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
     session: SessionRecord,
     initial_title: Option<String>,
     mode: &PageMode,
@@ -221,6 +223,17 @@ where
     let mut warnings_truncated = false;
     let mut title = initial_title;
 
+    if stop.is_some_and(PageStop::should_stop) {
+        stats.stopped_by_caller = true;
+        return Ok(empty_budget_exceeded_page(
+            session,
+            title,
+            mode,
+            warnings,
+            warnings_truncated,
+        ));
+    }
+
     // Compute `[0..min(256, eof))` header digest once, reusing `prefetched_head`
     // when available and retaining `head_cache` so cursor `header_sha256` checks
     // perform zero additional reads.
@@ -231,9 +244,11 @@ where
         prefetched_head,
         0,
         head_len,
-        &mut remaining_scan,
+        remaining_scan,
     )?
     else {
+        *remaining_scan = 0;
+        stats.budget_exhausted = true;
         return Ok(empty_budget_exceeded_page(
             session,
             title,
@@ -308,9 +323,11 @@ where
             effective_head,
             win_start,
             usize::from(*window_len),
-            &mut remaining_scan,
+            remaining_scan,
         )?
         else {
+            *remaining_scan = 0;
+            stats.budget_exhausted = true;
             return Ok(empty_budget_exceeded_page(
                 session,
                 title,
@@ -345,9 +362,11 @@ where
                     effective_head,
                     target_offset - 1,
                     1,
-                    &mut remaining_scan,
+                    remaining_scan,
                 )?
                 else {
+                    *remaining_scan = 0;
+                    stats.budget_exhausted = true;
                     return Ok(empty_budget_exceeded_page(
                         session,
                         title,
@@ -377,6 +396,8 @@ where
             path,
             effective_head,
             remaining_scan,
+            stop,
+            stats,
             eof,
             start_offset,
             skip_through_seq,
@@ -393,6 +414,7 @@ where
             path,
             effective_head,
             remaining_scan,
+            stats,
             eof,
             *last_n,
             session,
@@ -408,6 +430,7 @@ where
             path,
             effective_head,
             remaining_scan,
+            stats,
             eof,
             *target_seq,
             session,
@@ -426,7 +449,9 @@ fn paginate_forward<F>(
     file: &mut File,
     path: &Path,
     effective_head: &[u8],
-    mut remaining_scan: usize,
+    remaining_scan: &mut usize,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
     eof: u64,
     start_offset: u64,
     skip_through_seq: Option<u64>,
@@ -454,8 +479,17 @@ where
     let mut cursor_pos = start_offset;
     let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
     let mut disk_seeked = false;
+    let mut lines_seen: usize = 0;
 
     'scan: while cursor_pos < eof {
+        if stop.is_some_and(PageStop::should_stop) {
+            line_buf.clear();
+            line_overflowed = false;
+            stats.stopped_by_caller = true;
+            page_truncated = true;
+            has_more = true;
+            break;
+        }
         let n: usize;
         let data_slice: &[u8];
         if cursor_pos < head_end {
@@ -465,9 +499,10 @@ where
             data_slice = &effective_head[s..e];
             n = data_slice.len();
         } else {
-            if remaining_scan == 0 {
+            if *remaining_scan == 0 {
                 line_buf.clear();
                 line_overflowed = false;
+                stats.budget_exhausted = true;
                 page_truncated = true;
                 has_more = true;
                 break;
@@ -481,7 +516,7 @@ where
                 disk_seeked = true;
             }
             let remaining_file = usize::try_from(eof - cursor_pos).unwrap_or(CHUNK_BYTES);
-            let to_read = CHUNK_BYTES.min(remaining_file).min(remaining_scan);
+            let to_read = CHUNK_BYTES.min(remaining_file).min(*remaining_scan);
             let read_n =
                 file.read(&mut chunk[..to_read])
                     .map_err(|source| TranscriptError::Io {
@@ -491,7 +526,7 @@ where
             if read_n == 0 {
                 break;
             }
-            remaining_scan -= read_n;
+            *remaining_scan -= read_n;
             n = read_n;
             data_slice = &chunk[..n];
         }
@@ -531,7 +566,17 @@ where
                 line_overflowed = false;
                 line_start_offset = next_line_offset;
                 slice_start = idx + 1;
+                lines_seen = lines_seen.wrapping_add(1);
                 if !keep_going {
+                    break 'scan;
+                }
+                if lines_seen.trailing_zeros() >= 6
+                    && next_line_offset < eof
+                    && stop.is_some_and(PageStop::should_stop)
+                {
+                    stats.stopped_by_caller = true;
+                    page_truncated = true;
+                    has_more = true;
                     break 'scan;
                 }
             }
@@ -548,10 +593,11 @@ where
             }
         }
         cursor_pos += u64::try_from(n).unwrap_or(0);
-        if cursor_pos >= head_end && cursor_pos < eof && remaining_scan == 0 {
+        if cursor_pos >= head_end && cursor_pos < eof && *remaining_scan == 0 {
             // Stopped mid-line due to source scan cap: drop partial line cleanly.
             line_buf.clear();
             line_overflowed = false;
+            stats.budget_exhausted = true;
             page_truncated = true;
             has_more = true;
             break;
@@ -731,7 +777,8 @@ fn paginate_tail<F>(
     file: &mut File,
     path: &Path,
     effective_head: &[u8],
-    mut remaining_scan: usize,
+    remaining_scan: &mut usize,
+    stats: &mut PageReadStats,
     eof: u64,
     last_n: usize,
     session: SessionRecord,
@@ -751,13 +798,13 @@ where
 
     let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
     let uncached_after_head = eof.saturating_sub(head_end);
-    let rem_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+    let rem_u64 = u64::try_from(*remaining_scan).unwrap_or(u64::MAX);
 
     // Reserve 1 byte of `remaining_scan` for the `scan_floor - 1` line-start check
     // whenever `scan_floor > head_end` so total physical reads never exceed budget.
     let scan_floor = if uncached_after_head <= rem_u64 {
         0_u64
-    } else if remaining_scan <= 1 {
+    } else if *remaining_scan <= 1 {
         eof
     } else {
         eof.saturating_sub(rem_u64 - 1)
@@ -783,9 +830,11 @@ where
             effective_head,
             chunk_start,
             step_usize,
-            &mut remaining_scan,
+            remaining_scan,
         )?
         else {
+            *remaining_scan = 0;
+            stats.budget_exhausted = true;
             earlier_exists = true;
             page_truncated = true;
             break;
@@ -888,10 +937,12 @@ where
             effective_head,
             scan_floor - 1,
             1,
-            &mut remaining_scan,
+            remaining_scan,
         )? {
             prev[0] == b'\n'
         } else {
+            *remaining_scan = 0;
+            stats.budget_exhausted = true;
             page_truncated = true;
             false
         };
@@ -1087,7 +1138,8 @@ fn paginate_around<F>(
     file: &mut File,
     path: &Path,
     effective_head: &[u8],
-    mut remaining_scan: usize,
+    remaining_scan: &mut usize,
+    stats: &mut PageReadStats,
     eof: u64,
     target_seq: u64,
     session: SessionRecord,
@@ -1106,9 +1158,10 @@ where
     let driver = session.driver;
     let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
     let uncached_total = eof.saturating_sub(head_end);
-    let budget_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+    let budget_u64 = u64::try_from(*remaining_scan).unwrap_or(u64::MAX);
 
     if eof > 0 && budget_u64 == 0 && head_end == 0 {
+        stats.budget_exhausted = true;
         return Ok(TranscriptPage {
             contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
             session,
@@ -1145,7 +1198,8 @@ where
                 data_slice = &effective_head[s..e];
                 n = data_slice.len();
             } else {
-                if remaining_scan == 0 {
+                if *remaining_scan == 0 {
+                    stats.budget_exhausted = true;
                     page_truncated = true;
                     break;
                 }
@@ -1159,7 +1213,7 @@ where
                 }
                 let to_read = CHUNK_BYTES
                     .min(usize::try_from(eof - pos).unwrap_or(CHUNK_BYTES))
-                    .min(remaining_scan);
+                    .min(*remaining_scan);
                 let read_n =
                     file.read(&mut chunk[..to_read])
                         .map_err(|source| TranscriptError::Io {
@@ -1169,7 +1223,7 @@ where
                 if read_n == 0 {
                     break;
                 }
-                remaining_scan -= read_n;
+                *remaining_scan -= read_n;
                 n = read_n;
                 data_slice = &chunk[..n];
             }
@@ -1284,6 +1338,8 @@ where
     //    between newer forward neighbors and older backward neighbors (`< target_offset`),
     //    reusing any mid-line suffix without ever re-reading a byte.
     if budget_u64 <= 1 && (target_seq >> 12).min(eof) >= head_end {
+        *remaining_scan = 0;
+        stats.budget_exhausted = true;
         return Ok(TranscriptPage {
             contract: SESSION_TRANSCRIPT_PAGE_CONTRACT,
             session,
@@ -1352,7 +1408,7 @@ where
             n = data_slice.len();
         } else {
             let reserve = reserved_for_older.unwrap_or(0);
-            let avail_forward = remaining_scan.saturating_sub(reserve);
+            let avail_forward = (*remaining_scan).saturating_sub(reserve);
             if avail_forward == 0 {
                 line_buf.clear();
                 line_overflowed = false;
@@ -1387,7 +1443,7 @@ where
             if read_n == 0 {
                 break;
             }
-            remaining_scan -= read_n;
+            *remaining_scan -= read_n;
             n = read_n;
             data_slice = &chunk[..n];
         }
@@ -1472,9 +1528,9 @@ where
 
                 if reserved_for_older.is_none() && !forward_items.is_empty() {
                     let forward_credit = n.saturating_sub(idx + 1);
-                    let symmetric_older = remaining_scan.saturating_add(forward_credit) / 2;
+                    let symmetric_older = (*remaining_scan).saturating_add(forward_credit) / 2;
                     reserved_for_older =
-                        Some(symmetric_older.min(remaining_scan).min(max_older_uncached));
+                        Some(symmetric_older.min(*remaining_scan).min(max_older_uncached));
                 }
                 if reserved_for_older.is_some() && has_enough_forward(&forward_items) {
                     if next_offset < eof {
@@ -1527,10 +1583,10 @@ where
     let mut older_truncated = false;
     if target_offset > 0 {
         let uncached_before_target = target_offset.saturating_sub(head_end);
-        let rem_u64 = u64::try_from(remaining_scan).unwrap_or(u64::MAX);
+        let rem_u64 = u64::try_from(*remaining_scan).unwrap_or(u64::MAX);
         let scan_floor = if uncached_before_target <= rem_u64 {
             0_u64
-        } else if remaining_scan <= 1 {
+        } else if *remaining_scan <= 1 {
             target_offset
         } else {
             target_offset.saturating_sub(rem_u64 - 1)
@@ -1561,9 +1617,11 @@ where
                 effective_head,
                 chunk_start,
                 step_usize,
-                &mut remaining_scan,
+                remaining_scan,
             )?
             else {
+                *remaining_scan = 0;
+                stats.budget_exhausted = true;
                 older_truncated = true;
                 break;
             };
@@ -1668,10 +1726,12 @@ where
                 effective_head,
                 scan_floor - 1,
                 1,
-                &mut remaining_scan,
+                remaining_scan,
             )? {
                 prev[0] == b'\n'
             } else {
+                *remaining_scan = 0;
+                stats.budget_exhausted = true;
                 older_truncated = true;
                 false
             };
