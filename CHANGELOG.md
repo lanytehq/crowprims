@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - `crowprims-transcripts` (`publish = false`) Capability B (`search_text`):
@@ -19,7 +21,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (`crowprims/session-text-search-report/v0`) delegating candidate enumeration
   directly to `crowprims-sessions` without divergent directory traversal,
   normalizing query terms (`1..=8` terms, `1..=256` UTF-8 bytes each) and
-  searchable session fields with Unicode `18.0.0` NFC (`icu_normalizer 2.4.0`,
+  searchable session fields with Unicode `18.0.0` NFC (`icu_normalizer = "=2.4.0"`,
   `default-features = false`, zero new crates in `Cargo.lock`) followed by
   Unicode `18.0.0` Simple Case Folding (`CaseFolding.txt` statuses `C` + `S`,
   vendored at `crates/crowprims-transcripts/data/CaseFolding-18.0.0.txt`),
@@ -29,8 +31,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `unavailable_sessions`, `discovery_truncated`) with cooperative `Cancellation`
   and `max_elapsed_ms` enforcement.
 - `crowprims-cli` `transcript` and `search-text` subcommands with `--json` wire
-  contract output and full-field ANSI, control-character, and Unicode `BiDi`
-  format scrubbing across all rendered human output fields.
+  contract output, `--query-stdin` for sensitive search queries (avoiding `argv`
+  exposure), active time-window summary reporting (`--since-hours` default `168`),
+  and full-field ANSI, control-character, and Unicode `BiDi` format scrubbing
+  across all rendered human output fields.
 - `crowprims-transcripts` (`publish = false`) Capability A (`read_transcript_page`):
   stateless, read-only paginated normalized session transcript reader across all
   five supported harnesses (`agy`, `opencode` `v1`/`v2`, `grok` 2.x `SQLite` and
@@ -222,6 +226,7 @@ First release slice. Observation only.
 - Provisional `v0` JSON schemas, driver-boundary decision record,
   five-cell native CI.
 
-[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/lanytehq/crowprims/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/lanytehq/crowprims/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.1

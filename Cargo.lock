@@ -228,14 +228,14 @@ dependencies = [
 
 [[package]]
 name = "crowprims"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crowprims-sessions",
 ]
 
 [[package]]
 name = "crowprims-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "crowprims-sessions",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-controllers"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-sessions"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crowprims-store",
  "crowprims-testkit",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libc",
  "rusqlite",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-testkit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "jsonschema",
  "serde_json",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "crowprims-transcripts"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crowprims-sessions",
  "crowprims-store",
