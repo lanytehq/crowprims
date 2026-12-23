@@ -146,8 +146,12 @@ fn set_rfc3339_mtime(path: &Path, rfc3339: &str) {
     let dt = OffsetDateTime::parse(rfc3339, &Rfc3339).unwrap();
     let secs = u64::try_from(dt.unix_timestamp()).unwrap();
     let st = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    let f = fs::File::open(path).unwrap();
-    f.set_modified(st).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(st)
+        .unwrap();
 }
 
 fn encode_proto_varint(mut val: u64, out: &mut Vec<u8>) {
