@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89.0"
 license = "MIT OR Apache-2.0"
@@ -21,10 +21,10 @@ authors = ["LanyteHQ"]
 publish = false
 
 [workspace.dependencies]
-crowprims-sessions = { version = "0.5.0", path = "crates/crowprims-sessions" }
-crowprims-store = { version = "0.5.0", path = "crates/crowprims-store" }
-crowprims-testkit = { version = "0.5.0", path = "crates/crowprims-testkit" }
-crowprims-transcripts = { version = "0.5.0", path = "crates/crowprims-transcripts" }
+crowprims-sessions = { version = "0.6.0", path = "crates/crowprims-sessions" }
+crowprims-store = { version = "0.6.0", path = "crates/crowprims-store" }
+crowprims-testkit = { version = "0.6.0", path = "crates/crowprims-testkit" }
+crowprims-transcripts = { version = "0.6.0", path = "crates/crowprims-transcripts" }
 
 clap = { version = "4.5", features = ["derive"] }
 glob = { version = "0.3" }

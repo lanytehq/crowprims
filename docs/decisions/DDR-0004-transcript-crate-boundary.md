@@ -178,7 +178,9 @@ ancestors plus `O_NOFOLLOW` leaf opens:
      (`OperationInterrupted`) from `read_transcript_page` rather than
      fabricating an `available` page for an unverified session, and is recorded
      by multi-session `search_text` as a bounded scan cap (`bytes_capped_sessions`)
-     with a content-free warning.
+     with a content-free warning. Scan limits act as bounded work budgets rather
+     than byte-exact source counters: any clipped searched text is always
+     flagged, while byte charges for fixed metadata probes are approximate.
   5. Write **zero** files, staging directories, temporary sort spills, hard
      links, or sidecars anywhere on disk: `SQLite` stores open directly on the
      real path through `crowprims_store::open_readonly_wal_sqlite_with_timeout`

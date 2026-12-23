@@ -19,6 +19,12 @@ Observation-only session discovery. These notes sit behind the root
 - [`decisions/DDR-0003-targeted-recovery-observation.md`](decisions/DDR-0003-targeted-recovery-observation.md)
   proposes a bounded single-identity metadata observation without a sibling
   directory walk.
+- [`decisions/DDR-0004-transcript-crate-boundary.md`](decisions/DDR-0004-transcript-crate-boundary.md)
+  defines the one-way crate boundary, per-harness allowlists, and zero-disk-write
+  controls for the opt-in `crowprims-transcripts` reader and text search.
+- [`../schemas/crowprims/transcripts/v0/session-transcript-page.schema.json`](../schemas/crowprims/transcripts/v0/session-transcript-page.schema.json)
+  and [`session-text-search-report.schema.json`](../schemas/crowprims/transcripts/v0/session-text-search-report.schema.json)
+  define the opt-in normalized transcript page and text-search report contracts.
 - [`../schemas/crowprims/v0/session-record.schema.json`](../schemas/crowprims/v0/session-record.schema.json)
   defines one normalized observation.
 - [`../schemas/crowprims/v0/session-discovery-report.schema.json`](../schemas/crowprims/v0/session-discovery-report.schema.json)
