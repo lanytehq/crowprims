@@ -23,6 +23,7 @@ struct ClearHookOnDrop;
 impl Drop for ClearHookOnDrop {
     fn drop(&mut self) {
         crowprims_transcripts::set_test_post_admit_hook(None);
+        crowprims_transcripts::set_test_pre_sqlite_open_hook(None);
     }
 }
 
@@ -294,7 +295,7 @@ fn agy_allowlist_pagination_canary_isolation_and_missing_transcript_unavailable(
     assert_eq!(p3.items.len(), 2);
     assert!(!p3.has_more);
     assert!(!v3.to_string().contains("CANARY_"));
-    // Verify truncated_fields propagated onto the tool_call item.
+    // Verify truncated_fields propagated onto the tool_call item and tool_name onto ToolResult.
     assert!(p2.items.iter().chain(&p3.items).any(|it| matches!(
         it,
         TranscriptItem::ToolCall {
@@ -302,6 +303,14 @@ fn agy_allowlist_pagination_canary_isolation_and_missing_transcript_unavailable(
             content_truncated: true,
             ..
         } if tool_name == "run_probe"
+    )));
+    assert!(p3.items.iter().any(|it| matches!(
+        it,
+        TranscriptItem::ToolResult {
+            tool_name: Some(name),
+            is_error: Some(false),
+            ..
+        } if name == "run_probe"
     )));
 
     // Append a live follow-up line and poll with p3.next_cursor.
@@ -4640,4 +4649,453 @@ fn sqlite_sidecar_admission_matrix_memory_temp_store_and_bounded_vdbe() {
             );
         }
     }
+}
+
+#[test]
+fn agy_generic_exit_code_is_error_fifo_tool_name_pairing_tail_safety_and_clipped_modified_time() {
+    let validator = build_page_validator();
+    let home = FixtureHome::new().unwrap();
+    let agy_dir = home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_dir).unwrap();
+
+    let sid = "00000000-0000-4000-8000-000000000611";
+    let sid_clipped_mod = "00000000-0000-4000-8000-000000000612";
+    {
+        let conn = Connection::open(agy_dir.join("conversation_summaries.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 title TEXT,
+                 workspace_uris TEXT,
+                 last_modified_time TEXT,
+                 nesting_depth INTEGER,
+                 parent_conversation_id TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Agy Tool Fidelity', '[\"file:///work/agy\"]', '2026-12-23T15:00:00Z', 0, '')",
+            params![sid],
+        )
+        .unwrap();
+        let oversized_mod = format!("2026-12-23T15:00:00Z{}", " ".repeat(180));
+        assert!(oversized_mod.len() > 128);
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Short Title', '[\"file:///work/agy\"]', ?2, 0, '')",
+            params![sid_clipped_mod, oversized_mod],
+        )
+        .unwrap();
+    }
+
+    let logs_dir = agy_dir
+        .join("brain")
+        .join(sid)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs_dir).unwrap();
+    let lines = [
+        json!({
+            "type": "USER_INPUT",
+            "created_at": "2026-12-23T15:00:01Z",
+            "content": "Verify tools"
+        })
+        .to_string(),
+        json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "created_at": "2026-12-23T15:00:02Z",
+            "model": "gemini-carbon",
+            "tool_calls": [
+                {"name": "run_command", "args": {"cmd": "true"}},
+                {"name": "run_command_fail", "args": {"cmd": "false"}},
+                {"name": "read_file", "args": {"path": "Cargo.toml"}}
+            ]
+        })
+        .to_string(),
+        json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:00:03Z",
+            "status": "DONE",
+            "exit_code": 0,
+            "content": "ok"
+        })
+        .to_string(),
+        json!({
+            "type": "GENERIC",
+            "source": "MODEL",
+            "created_at": "2026-12-23T15:00:04Z",
+            "status": "DONE",
+            "exit_code": 1,
+            "content": "command exited 1"
+        })
+        .to_string(),
+        json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:00:05Z",
+            "status": "CANCELLED",
+            "content": "cancelled by caller"
+        })
+        .to_string(),
+        // Extra 4th GENERIC row beyond the 3 offered tool_calls must stay `tool_name: None`:
+        json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:00:06Z",
+            "status": "DONE",
+            "content": "unpaired extra generic"
+        })
+        .to_string(),
+    ];
+    fs::write(
+        logs_dir.join("transcript.jsonl"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+
+    // 1) Forward full page pairs the 3 tool names FIFO, sets `is_error` accurately,
+    //    and leaves the 4th unpaired GENERIC row with `tool_name: None`.
+    let fwd = read_transcript_page(&TranscriptPageRequest::from_home(
+        home.path().to_path_buf(),
+        Harness::Agy,
+        sid,
+    ))
+    .unwrap();
+    assert_valid_page(&validator, &fwd);
+    let results: Vec<(&Option<String>, Option<bool>)> = fwd
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            TranscriptItem::ToolResult {
+                tool_name,
+                is_error,
+                ..
+            } => Some((tool_name, *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        vec![
+            (&Some("run_command".to_owned()), Some(false)),
+            (&Some("run_command_fail".to_owned()), Some(true)),
+            (&Some("read_file".to_owned()), Some(true)),
+            (&None, Some(false)),
+        ]
+    );
+
+    // 2) Full-turn `Tail` (`last_n: 10`) and `Around` preserve identical FIFO pairing:
+    let mut tail_full_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    tail_full_req.mode = PageMode::Tail { last_n: 10 };
+    let tail_full = read_transcript_page(&tail_full_req).unwrap();
+    assert_valid_page(&validator, &tail_full);
+    assert_eq!(tail_full.items, fwd.items);
+
+    let mut around_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    around_req.mode = PageMode::Around {
+        target_seq: fwd.items[5].seq(),
+    };
+    let around_page = read_transcript_page(&around_req).unwrap();
+    assert_valid_page(&validator, &around_page);
+    assert_eq!(around_page.items, fwd.items);
+
+    // 3) Mid-turn backward `Tail` (`last_n: 2`, stopping after scanning only the
+    //    trailing GENERIC lines before reaching `PLANNER_RESPONSE`) MUST leave
+    //    `tool_name: None` rather than misattributing `"run_command"`!
+    let mut tail_mid_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    tail_mid_req.mode = PageMode::Tail { last_n: 2 };
+    let tail_mid = read_transcript_page(&tail_mid_req).unwrap();
+    assert_valid_page(&validator, &tail_mid);
+    assert_eq!(tail_mid.items.len(), 2);
+    for it in &tail_mid.items {
+        match it {
+            TranscriptItem::ToolResult { tool_name, .. } => {
+                assert_eq!(
+                    *tool_name, None,
+                    "mid-turn backward Tail slice must not misattribute tool_name: {it:?}"
+                );
+            }
+            other => panic!("expected trailing ToolResult items, got {other:?}"),
+        }
+    }
+
+    // 4) Clipped `last_modified_time` (> 128 bytes) flags `page_truncated = true`:
+    let logs_mod = agy_dir
+        .join("brain")
+        .join(sid_clipped_mod)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs_mod).unwrap();
+    fs::write(
+        logs_mod.join("transcript.jsonl"),
+        "{\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-23T15:00:00Z\",\"content\":\"hi\"}\n",
+    )
+    .unwrap();
+    let mut mod_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid_clipped_mod);
+    mod_req.limits.max_source_scan_bytes = 1024;
+    let mod_page = read_transcript_page(&mod_req).unwrap();
+    assert_valid_page(&validator, &mod_page);
+    assert!(
+        mod_page.page_truncated,
+        "byte-clipped Agy last_modified_time must flag budget_exhausted / page_truncated"
+    );
+
+    // 5) Cursor continuation across `PLANNER_RESPONSE` -> `GENERIC` line boundaries:
+    //    - Page 1 (`max_items = 4`) ends right on the 3rd `ToolCall` of `PLANNER_RESPONSE`
+    //      (`resume_same_line = false`).
+    //    - Page 2 (`Forward { after_cursor }`, `max_items = 1`) emits `GENERIC #1` with
+    //      `tool_name = Some("run_command")`.
+    //    - Page 3 (`After`, `max_items = 3`) resumes between `GENERIC #1` and `GENERIC #2`
+    //      and emits `Some("run_command_fail")`, `Some("read_file")`, and `None`!
+    let mut split_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    split_req.limits.max_items = 4;
+    let sp1 = read_transcript_page(&split_req).unwrap();
+    assert_valid_page(&validator, &sp1);
+    assert_eq!(sp1.items.len(), 4);
+    assert!(matches!(
+        sp1.items.last(),
+        Some(TranscriptItem::ToolCall { tool_name, .. }) if tool_name == "read_file"
+    ));
+
+    split_req.mode = PageMode::Forward {
+        after_cursor: sp1.next_cursor.clone(),
+    };
+    split_req.limits.max_items = 1;
+    let sp2 = read_transcript_page(&split_req).unwrap();
+    assert_valid_page(&validator, &sp2);
+    assert_eq!(sp2.items.len(), 1);
+    assert!(matches!(
+        &sp2.items[0],
+        TranscriptItem::ToolResult {
+            tool_name: Some(name),
+            is_error: Some(false),
+            ..
+        } if name == "run_command"
+    ));
+
+    split_req.mode = PageMode::After {
+        cursor: sp2.next_cursor.clone().unwrap(),
+    };
+    split_req.limits.max_items = 3;
+    let sp3 = read_transcript_page(&split_req).unwrap();
+    assert_valid_page(&validator, &sp3);
+    let sp3_results: Vec<(&Option<String>, Option<bool>)> = sp3
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            TranscriptItem::ToolResult {
+                tool_name,
+                is_error,
+                ..
+            } => Some((tool_name, *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sp3_results,
+        vec![
+            (&Some("run_command_fail".to_owned()), Some(true)),
+            (&Some("read_file".to_owned()), Some(true)),
+            (&None, Some(false)),
+        ]
+    );
+
+    // 6) Live-follow `PageMode::After` (PLANNER_RESPONSE at EOF on page 1, including
+    //    whitespace-only tool name normalized to `"tool"`, then GENERIC appended)
+    //    AND outward-expansion `Around` with a zero-block unknown `"EPHEMERAL"` record
+    //    resetting pairing:
+    let mut live_text = fs::read_to_string(logs_dir.join("transcript.jsonl")).unwrap();
+    live_text.push_str(
+        &json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "created_at": "2026-12-23T15:01:00Z",
+            "tool_calls": [
+                {"name": "   ", "args": {}},
+                {"name": "live_follow_probe", "args": {}}
+            ]
+        })
+        .to_string(),
+    );
+    live_text.push('\n');
+    fs::write(logs_dir.join("transcript.jsonl"), &live_text).unwrap();
+
+    let before_append = read_transcript_page(&TranscriptPageRequest::from_home(
+        home.path().to_path_buf(),
+        Harness::Agy,
+        sid,
+    ))
+    .unwrap();
+    assert_valid_page(&validator, &before_append);
+    let ws_call = &before_append.items[before_append.items.len() - 2];
+    assert!(matches!(
+        ws_call,
+        TranscriptItem::ToolCall { tool_name, .. } if tool_name == "tool"
+    ));
+
+    live_text.push_str(
+        &json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:01:01Z",
+            "status": "DONE",
+            "exit_code": 0,
+            "content": "ws tool result"
+        })
+        .to_string(),
+    );
+    live_text.push('\n');
+    // Insert a zero-block unknown Agy record ("EPHEMERAL") before the 2nd GENERIC
+    // to verify unknown non-GENERIC records reset pending tool pairing across both
+    // `After` and outward-expansion `Around`:
+    live_text.push_str(
+        &json!({
+            "type": "EPHEMERAL",
+            "created_at": "2026-12-23T15:01:02Z",
+            "note": " ".repeat(2048)
+        })
+        .to_string(),
+    );
+    live_text.push('\n');
+    live_text.push_str(
+        &json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:01:03Z",
+            "status": "DONE",
+            "content": "after ephemeral reset"
+        })
+        .to_string(),
+    );
+    live_text.push('\n');
+    fs::write(logs_dir.join("transcript.jsonl"), &live_text).unwrap();
+
+    let mut follow_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    follow_req.mode = PageMode::After {
+        cursor: before_append.next_cursor.unwrap(),
+    };
+    let followed = read_transcript_page(&follow_req).unwrap();
+    assert_valid_page(&validator, &followed);
+    assert_eq!(followed.items.len(), 2);
+    assert!(matches!(
+        &followed.items[0],
+        TranscriptItem::ToolResult {
+            tool_name: Some(name),
+            ..
+        } if name == "tool"
+    ));
+    assert!(matches!(
+        &followed.items[1],
+        TranscriptItem::ToolResult {
+            tool_name: None,
+            ..
+        }
+    ));
+
+    let mut outward_around =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid);
+    outward_around.mode = PageMode::Around {
+        target_seq: followed.items[1].seq(),
+    };
+    outward_around.limits.max_source_scan_bytes = 2_048;
+    let outward_page = read_transcript_page(&outward_around).unwrap();
+    assert_valid_page(&validator, &outward_page);
+    let target_item = outward_page
+        .items
+        .iter()
+        .find(|it| it.seq() == followed.items[1].seq())
+        .unwrap();
+    assert!(matches!(
+        target_item,
+        TranscriptItem::ToolResult {
+            tool_name: None,
+            ..
+        }
+    ));
+
+    // Tight backward scan budget on `PageMode::After` when `PLANNER_RESPONSE` lies
+    // > `remaining_scan / 2` bytes before `start_offset` (beyond `effective_head`)
+    // must mark `page_truncated = true` (`budget_exhausted`) rather than silently
+    // pretending the resumed `GENERIC` was cleanly unpaired:
+    let sid_far = "00000000-0000-4000-8000-000000000904";
+    {
+        let conn = Connection::open(agy_dir.join("conversation_summaries.db")).unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Far Offer Session', '[]', '2026-12-23T15:02:00Z', 0, '')",
+            params![sid_far],
+        )
+        .unwrap();
+    }
+    let far_logs = agy_dir
+        .join("brain")
+        .join(sid_far)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&far_logs).unwrap();
+    let mut far_jsonl = String::new();
+    far_jsonl.push_str(
+        &json!({
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-23T15:02:00Z",
+            "response": "launching two tools with large pad",
+            "padding": "p".repeat(70_000),
+            "tool_calls": [
+                {"id": "fc1", "name": "far_tool_one", "args": {}},
+                {"id": "fc2", "name": "far_tool_two", "args": {}}
+            ]
+        })
+        .to_string(),
+    );
+    far_jsonl.push('\n');
+    far_jsonl.push_str(
+        &json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:02:01Z",
+            "status": "DONE",
+            "padding": "g".repeat(12_000),
+            "content": "first result"
+        })
+        .to_string(),
+    );
+    far_jsonl.push('\n');
+    far_jsonl.push_str(
+        &json!({
+            "type": "GENERIC",
+            "source": "TOOL",
+            "created_at": "2026-12-23T15:02:02Z",
+            "status": "DONE",
+            "content": "second result"
+        })
+        .to_string(),
+    );
+    far_jsonl.push('\n');
+    fs::write(far_logs.join("transcript.jsonl"), &far_jsonl).unwrap();
+
+    let mut far_p1_req =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid_far);
+    far_p1_req.limits.max_items = 3; // ToolCall#1 + ToolCall#2 + ToolResult#1
+    let far_p1 = read_transcript_page(&far_p1_req).unwrap();
+    assert_valid_page(&validator, &far_p1);
+    assert_eq!(far_p1.items.len(), 3);
+    assert!(far_p1.has_more);
+
+    let mut far_p2_tight =
+        TranscriptPageRequest::from_home(home.path().to_path_buf(), Harness::Agy, sid_far);
+    far_p2_tight.mode = PageMode::After {
+        cursor: far_p1.next_cursor.unwrap(),
+    };
+    far_p2_tight.limits.max_source_scan_bytes = 2_048;
+    let far_p2 = read_transcript_page(&far_p2_tight).unwrap();
+    assert_valid_page(&validator, &far_p2);
+    assert_eq!(far_p2.items.len(), 1);
+    assert!(
+        far_p2.page_truncated,
+        "tight backward pairing budget exhaustion must flag page_truncated"
+    );
 }

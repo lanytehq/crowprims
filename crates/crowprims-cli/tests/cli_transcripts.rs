@@ -199,6 +199,17 @@ fn cli_transcript_and_search_text_scrub_every_human_field_and_emit_schema_valid_
         assert_clean_human_terminal_stream(&stdout, "transcript human stdout");
         assert_clean_human_terminal_stream(&stderr, "transcript human stderr");
         assert!(!stderr.contains(home.to_str().unwrap()));
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(
+            !lines[0].contains("next_cursor="),
+            "top session header line must not carry inline next_cursor: {}",
+            lines[0]
+        );
+        let footer = lines.last().copied().unwrap_or("");
+        assert!(
+            footer.starts_with("next_cursor\tv0."),
+            "human transcript output must end with trailing next_cursor footer line: {stdout}"
+        );
     }
 
     // 2) JSON `crowprims transcript --json` validates against `session-transcript-page.schema.json`:
@@ -241,8 +252,13 @@ fn cli_transcript_and_search_text_scrub_every_human_field_and_emit_schema_valid_
     assert_clean_human_terminal_stream(&search_stdout, "search-text human stdout");
     assert_clean_human_terminal_stream(&search_stderr, "search-text human stderr");
     assert!(search_stdout.contains("oc-dirty-1"));
+    assert!(search_stdout.contains("\tnot-observed\tavailable\t"));
     assert!(search_stdout.contains("ÜBER"));
     assert!(search_stdout.contains("since=unbounded before=unbounded"));
+    assert!(
+        search_stdout.contains("eligible=2 inspected=2 unavailable=0 capped=0 skipped_budget=0"),
+        "expected aggregate coverage counts in human search-text summary: {search_stdout}"
+    );
     assert!(!search_stderr.contains(home.to_str().unwrap()));
 
     // 3b) Zero-hit human `search-text` under default `--since-hours 168` displays the active `since=` window,
@@ -416,4 +432,264 @@ fn one_way_crate_graph_keeps_sessions_store_and_facade_free_of_transcripts_and_i
             "{pkg} normal dependency tree must not contain icu_normalizer:\n{tree}"
         );
     }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn cli_search_text_source_root_and_unavailable_transcript_omits_next_cursor_footer() {
+    let (_, search_validator) = build_validators();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+
+    // Seed an isolated cold-backup Agy root (one available session + one 0-step unavailable session)
+    // and an isolated Codex root, and invoke `crowprims` with `HOME` unset!
+    let agy_backup = base.join("sensitive-agy-backup-root-321");
+    let agy_sid_ok = "00000000-0000-4000-8000-000000000301";
+    let agy_sid_empty = "00000000-0000-4000-8000-000000000302";
+    let agy_logs = agy_backup
+        .join("brain")
+        .join(agy_sid_ok)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&agy_logs).unwrap();
+    {
+        let conn = Connection::open(agy_backup.join("conversation_summaries.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 title TEXT,
+                 workspace_uris TEXT,
+                 last_modified_time TEXT,
+                 nesting_depth INTEGER,
+                 parent_conversation_id TEXT,
+                 raw_summary BLOB
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Backup Agy Hit', '[\"file:///work/forensic\"]', '2026-12-23T12:00:00Z', 0, '', X'')",
+            rusqlite::params![agy_sid_ok],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Empty Agy Backup', '[\"file:///work/forensic\"]', '2026-12-23T11:00:00Z', 0, '', X'')",
+            rusqlite::params![agy_sid_empty],
+        )
+        .unwrap();
+    }
+    fs::write(
+        agy_logs.join("transcript.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "USER_INPUT",
+                "created_at": "2026-12-23T12:00:00Z",
+                "content": "Forensic cold-backup needle_xyz_77"
+            })
+        ),
+    )
+    .unwrap();
+
+    let codex_backup = base.join("sensitive-codex-backup-root-654");
+    let codex_day = codex_backup.join("2026/12/23");
+    fs::create_dir_all(&codex_day).unwrap();
+    fs::write(
+        codex_day.join("rollout-2026-12-23T12-00-00-codex-bak-1.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "session_meta",
+                "timestamp": "2026-12-23T12:00:00Z",
+                "payload": {"id": "codex-bak-1", "cwd": "/work/forensic"}
+            }),
+            json!({
+                "type": "response_item",
+                "timestamp": "2026-12-23T12:00:01Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Codex backup needle_xyz_77"}]
+                }
+            })
+        ),
+    )
+    .unwrap();
+
+    let agy_arg = format!("agy={}", agy_backup.display());
+    let codex_arg = format!("codex={}", codex_backup.display());
+
+    // 1) Unavailable human `transcript` (`next_cursor == None`) omits trailing `next_cursor` line:
+    let unavail_out = crowprims()
+        .env_remove("HOME")
+        .args([
+            "transcript",
+            "agy",
+            agy_sid_empty,
+            "--source-root",
+            agy_backup.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(unavail_out.status.code(), Some(0));
+    let unavail_stdout = String::from_utf8_lossy(&unavail_out.stdout);
+    assert!(
+        unavail_stdout.contains("status=transcript_unavailable")
+            && !unavail_stdout.contains("next_cursor"),
+        "unavailable transcript without next_cursor must omit next_cursor line: {unavail_stdout}"
+    );
+
+    // 2) Multi-root `search-text --source-root` works without `HOME` in both human and `--json` modes:
+    let human_sr = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--source-root",
+            &codex_arg,
+            "--since-hours",
+            "0",
+            "--query",
+            "needle_xyz_77",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        human_sr.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&human_sr.stderr)
+    );
+    let sr_stdout = String::from_utf8_lossy(&human_sr.stdout);
+    assert!(sr_stdout.contains(agy_sid_ok) && sr_stdout.contains("codex-bak-1"));
+    assert!(sr_stdout.contains("\tnot-observed\tavailable\t"));
+    assert!(
+        sr_stdout.contains("eligible=3 inspected=2 unavailable=1 capped=0 skipped_budget=0"),
+        "expected coverage totals in --source-root human output: {sr_stdout}"
+    );
+
+    let json_sr = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--source-root",
+            &codex_arg,
+            "--since-hours",
+            "0",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(json_sr.status.code(), Some(0));
+    let sr_val: Value = serde_json::from_slice(&json_sr.stdout).unwrap();
+    assert!(search_validator.is_valid(&sr_val), "{sr_val}");
+    assert_eq!(sr_val["hits"].as_array().unwrap().len(), 3);
+
+    // 2b) Combining multiple `--source-root` flags with a `--harness` subset filters cleanly
+    //     to that subset, while a `--harness` without a matching `--source-root` fails closed:
+    let subset_sr = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--source-root",
+            &codex_arg,
+            "--harness",
+            "agy",
+            "--since-hours",
+            "0",
+            "--query",
+            "needle_xyz_77",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(subset_sr.status.code(), Some(0));
+    let subset_stdout = String::from_utf8_lossy(&subset_sr.stdout);
+    assert!(
+        subset_stdout.contains(agy_sid_ok)
+            && !subset_stdout.contains("codex-bak-1")
+            && subset_stdout
+                .contains("eligible=2 inspected=1 unavailable=1 capped=0 skipped_budget=0"),
+        "expected --harness subset over multiple --source-root flags to scan only agy: {subset_stdout}"
+    );
+
+    let unmatched_harness = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--harness",
+            "grok",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(unmatched_harness.status.code(), Some(1));
+    let unmatched_err = String::from_utf8_lossy(&unmatched_harness.stderr);
+    assert!(
+        unmatched_err.contains("each requested --harness must have a matching --source-root")
+            && !unmatched_err.contains("sensitive-agy-backup-root-321"),
+        "{unmatched_err}"
+    );
+
+    // 3) `--source-root` with `--liveness live`, duplicate harness keys, or missing backup path
+    //    redacts / omits the sensitive backup path on `stderr`:
+    let bad_live = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--liveness",
+            "live",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_live.status.code(), Some(1));
+    let bad_live_err = String::from_utf8_lossy(&bad_live.stderr);
+    assert!(
+        !bad_live_err.contains("sensitive-agy-backup-root-321"),
+        "{bad_live_err}"
+    );
+
+    let dup_sr = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &agy_arg,
+            "--source-root",
+            &agy_arg,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dup_sr.status.code(), Some(1));
+    let dup_err = String::from_utf8_lossy(&dup_sr.stderr);
+    assert!(
+        dup_err.contains("duplicate --source-root harness")
+            && !dup_err.contains("sensitive-agy-backup-root-321"),
+        "{dup_err}"
+    );
+
+    let missing_sr = base.join("sensitive-missing-backup-root-999");
+    let missing_arg = format!("codex={}", missing_sr.display());
+    let miss_out = crowprims()
+        .env_remove("HOME")
+        .args([
+            "search-text",
+            "--source-root",
+            &missing_arg,
+            "--since-hours",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(miss_out.status.code(), Some(0));
+    let miss_stderr = String::from_utf8_lossy(&miss_out.stderr);
+    assert!(
+        !miss_stderr.contains("sensitive-missing-backup-root-999"),
+        "stderr leaked missing --source-root path: {miss_stderr}"
+    );
 }

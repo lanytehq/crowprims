@@ -9,7 +9,7 @@ use crowprims_testkit::FixtureHome;
 use crowprims_transcripts::{
     read_transcript_page, search_text, CwdFilter, CwdFilterMode, HarnessSearchCoverage, MatchMode,
     PageMode, SearchStoreStatus, SessionLivenessFilter, TextSearchMode, TextSearchReport,
-    TextSearchRequest, TranscriptPage, TranscriptPageRequest, TranscriptStatus,
+    TextSearchRequest, TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptStatus,
 };
 use jsonschema::Validator;
 use rusqlite::{params, Connection};
@@ -1978,6 +1978,576 @@ fn source_byte_accounting_multipage_unavailable_effective_recency_and_final_read
             .unwrap();
             assert_eq!(ws_page.transcript_status, TranscriptStatus::Available);
             assert_eq!(ws_page.items.len(), 1);
+
+            // Clipped `last_modified_time` (> 128 bytes) flags `page_truncated = true`
+            // while falling back cleanly to `transcript.jsonl` filesystem modification time:
+            let sid_clip_mod = "00000000-0000-4000-8000-000000000903";
+            let clip_mod_logs = agy_store
+                .join("brain")
+                .join(sid_clip_mod)
+                .join(".system_generated/logs");
+            fs::create_dir_all(&clip_mod_logs).unwrap();
+            fs::write(
+                clip_mod_logs.join("transcript.jsonl"),
+                "{\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-22T01:06:00Z\",\"content\":\"clipped modified_time keyword_mod_903\"}\n",
+            )
+            .unwrap();
+            let conn2 = Connection::open(agy_store.join("conversation_summaries.db")).unwrap();
+            conn2
+                .execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, 'Short', '[\"file:///work/agy\"]', ?2, 0, '', X'')",
+                    rusqlite::params![
+                        sid_clip_mod,
+                        format!("2026-12-22T01:06:00Z{}", " ".repeat(180))
+                    ],
+                )
+                .unwrap();
+            drop(conn2);
+
+            let mut clip_page_req = TranscriptPageRequest::from_home(
+                agy_home.path().to_path_buf(),
+                Harness::Agy,
+                sid_clip_mod,
+            );
+            clip_page_req.limits.max_source_scan_bytes = 1_024;
+            let clip_page = read_transcript_page(&clip_page_req).unwrap();
+            let page_validator = build_page_validator();
+            assert_valid_page(&page_validator, &clip_page);
+            assert_eq!(clip_page.items.len(), 1);
+            assert!(
+                clip_page.page_truncated,
+                "byte-clipped Agy last_modified_time must flag page_truncated"
+            );
         }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn agy_multi_session_search_batches_summaries_db_and_survives_live_wal_checkpoint_while_refusing_symlinks(
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct ClearHooks;
+    impl Drop for ClearHooks {
+        fn drop(&mut self) {
+            crowprims_transcripts::set_test_post_admit_hook(None);
+            crowprims_transcripts::set_test_pre_sqlite_open_hook(None);
+        }
+    }
+
+    let _clear = ClearHooks;
+    let report_validator = build_search_report_validator();
+    let home = FixtureHome::new().unwrap();
+    let agy_root = fs::canonicalize(home.path())
+        .unwrap()
+        .join(".gemini/antigravity-cli");
+    fs::create_dir_all(&agy_root).unwrap();
+    let summaries_db = agy_root.join("conversation_summaries.db");
+
+    // Seed 6 top-level Agy sessions and keep a live WAL writer open with
+    // uncheckpointed frames in `conversation_summaries.db-wal`!
+    let writer = Connection::open(&summaries_db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 title TEXT,
+                 workspace_uris TEXT,
+                 last_modified_time TEXT,
+                 nesting_depth INTEGER,
+                 parent_conversation_id TEXT,
+                 raw_summary BLOB
+             );",
+        )
+        .unwrap();
+
+    for i in 1..=6_u8 {
+        let sid = format!("00000000-0000-4000-8000-00000000080{i}");
+        writer
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, ?2, '[\"file:///work/wal-batch\"]', ?3, 0, '', X'')",
+                params![
+                    sid,
+                    format!("Live WAL Agy Session {i}"),
+                    format!("2026-12-23T18:0{i}:00Z")
+                ],
+            )
+            .unwrap();
+        let logs = agy_root
+            .join("brain")
+            .join(&sid)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("transcript.jsonl"),
+            format!(
+                "{}\n",
+                json!({
+                    "type": "USER_INPUT",
+                    "created_at": format!("2026-12-23T18:0{i}:00Z"),
+                    "content": format!("Concurrent WAL churn shared_agy_batch_token session_{i}")
+                })
+            ),
+        )
+        .unwrap();
+    }
+    assert!(agy_root.join("conversation_summaries.db-wal").exists());
+
+    let summaries_admit_calls = Arc::new(AtomicUsize::new(0));
+    let sqlite_post_open_calls = Arc::new(AtomicUsize::new(0));
+    let live_writer_slot: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(Some(writer)));
+
+    {
+        let admit_c = Arc::clone(&summaries_admit_calls);
+        let expected_db = summaries_db.clone();
+        crowprims_transcripts::set_test_post_admit_hook(Some(Box::new(move |leaf| {
+            if leaf == expected_db {
+                admit_c.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+    }
+    {
+        let open_c = Arc::clone(&sqlite_post_open_calls);
+        let ws = Arc::clone(&live_writer_slot);
+        let expected_db = summaries_db.clone();
+        crowprims_transcripts::set_test_pre_sqlite_open_hook(Some(Box::new(move |leaf| {
+            if leaf == expected_db {
+                let n = open_c.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Simulate live Agy process completing checkpoint & closing
+                    // `conversation_summaries.db` right in the middle of open!
+                    if let Some(w) = ws.lock().unwrap().take() {
+                        drop(w);
+                    }
+                }
+            }
+        })));
+    }
+
+    let mut req = TextSearchRequest::from_home(fs::canonicalize(home.path()).unwrap());
+    req.harnesses = BTreeSet::from([Harness::Agy]);
+    req.query = Some("shared_agy_batch_token".to_owned());
+    req.observed_processes = Some(Vec::new());
+    let rep = search_text(&req, &Cancellation::default()).unwrap();
+    assert_valid_report(&report_validator, &rep);
+    assert_eq!(rep.hits.len(), 6);
+    assert_eq!(rep.coverage[0].eligible_sessions, 6);
+    assert_eq!(rep.coverage[0].inspected_sessions, 6);
+    assert_eq!(rep.coverage[0].unavailable_sessions, 0);
+    assert!(
+        rep.warnings.is_empty(),
+        "mid-open WAL checkpoint transition must recover on 1 retry without warnings: {:?}",
+        rep.warnings
+    );
+    assert_eq!(
+        summaries_admit_calls.load(Ordering::SeqCst),
+        1,
+        "AgySummaryBatch must open conversation_summaries.db once across all 6 Agy candidates"
+    );
+    assert_eq!(
+        sqlite_post_open_calls.load(Ordering::SeqCst),
+        2,
+        "mid-open checkpoint transition must succeed on attempt 1 (2 post-open checks total)"
+    );
+
+    crowprims_transcripts::set_test_post_admit_hook(None);
+    crowprims_transcripts::set_test_pre_sqlite_open_hook(None);
+
+    // Tight `max_total_scan_bytes = 1_200` (`max_bytes_per_session = 1_024`) across
+    // 6 Agy candidates (`chunk_cap = 1_200 / 1_024 = 1`) inspects 1 session and
+    // skips the remaining 5 without over-scanning:
+    let mut tight_req = TextSearchRequest::from_home(fs::canonicalize(home.path()).unwrap());
+    tight_req.harnesses = BTreeSet::from([Harness::Agy]);
+    tight_req.query = Some("shared_agy_batch_token".to_owned());
+    tight_req.observed_processes = Some(Vec::new());
+    tight_req.limits.max_bytes_per_session = 1_024;
+    tight_req.limits.max_total_scan_bytes = 1_200;
+    tight_req.limits.max_sessions_inspected = 1_000;
+    let tight_rep = search_text(&tight_req, &Cancellation::default()).unwrap();
+    assert_valid_report(&report_validator, &tight_rep);
+    assert_eq!(tight_rep.coverage[0].inspected_sessions, 1);
+    assert_eq!(tight_rep.coverage[0].skipped_budget_sessions, 5);
+
+    // `max_results = 1` across 6 matching Agy candidates caps chunk prefetch to 1,
+    // charges fetched summary bytes immediately to `total_scanned_bytes`, and
+    // stops cleanly after the first match:
+    let mut one_hit_req = TextSearchRequest::from_home(fs::canonicalize(home.path()).unwrap());
+    one_hit_req.harnesses = BTreeSet::from([Harness::Agy]);
+    one_hit_req.query = Some("shared_agy_batch_token".to_owned());
+    one_hit_req.observed_processes = Some(Vec::new());
+    one_hit_req.limits.max_results = 1;
+    one_hit_req.limits.max_bytes_per_session = 65_536;
+    one_hit_req.limits.max_total_scan_bytes = 4_096;
+    let one_hit_rep = search_text(&one_hit_req, &Cancellation::default()).unwrap();
+    assert_valid_report(&report_validator, &one_hit_rep);
+    assert_eq!(one_hit_rep.hits.len(), 1);
+    assert!(one_hit_rep.results_truncated);
+    assert_eq!(one_hit_rep.coverage[0].inspected_sessions, 1);
+    assert_eq!(one_hit_rep.coverage[0].skipped_budget_sessions, 5);
+
+    // Concurrent live WAL writer committing updates + periodic WAL close/reopen
+    // transitions (spaced >= 25 ms so each open sees at most one sidecar
+    // lifecycle transition) while `search_text` runs repeatedly must recover via
+    // the 1-retry pinned path without spurious `Unavailable` failures:
+    {
+        let db_for_churn = summaries_db.clone();
+        let stop_churn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop_churn);
+        let churn_thread = std::thread::spawn(move || {
+            let mut round = 0_u32;
+            while !stop_for_thread.load(Ordering::Relaxed) && round < 12 {
+                if let Ok(w) = Connection::open(&db_for_churn) {
+                    let _ = w.busy_timeout(std::time::Duration::from_millis(250));
+                    let _ = w.execute_batch("PRAGMA journal_mode = WAL;");
+                    for sub in 0..4_u32 {
+                        let _ = w.execute(
+                            "UPDATE conversation_summaries SET title = ?1 WHERE conversation_id = '00000000-0000-4000-8000-000000000701'",
+                            rusqlite::params![format!("Batch Agy 1 round {round}.{sub}")],
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(6));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                round += 1;
+            }
+        });
+        for _ in 0..6 {
+            let mut churn_req =
+                TextSearchRequest::from_home(fs::canonicalize(home.path()).unwrap());
+            churn_req.harnesses = BTreeSet::from([Harness::Agy]);
+            churn_req.query = Some("shared_agy_batch_token".to_owned());
+            churn_req.observed_processes = Some(Vec::new());
+            let churn_rep = search_text(&churn_req, &Cancellation::default()).unwrap();
+            assert_valid_report(&report_validator, &churn_rep);
+            assert_eq!(churn_rep.coverage[0].unavailable_sessions, 0);
+            assert_eq!(churn_rep.hits.len(), 6);
+        }
+        stop_churn.store(true, Ordering::Relaxed);
+        churn_thread.join().unwrap();
+    }
+
+    // 1) Lookahead budget reservation: under `max_total_scan_bytes = 2_500`
+    //    and `max_bytes_per_session = 2_048`, an older Agy candidate with a 2,000-byte
+    //    summary title must never cannibalize the newest candidate's 1,024+ byte floor
+    //    in either Search or Browse mode:
+    {
+        let reserve_home = tempfile::tempdir().unwrap();
+        let reserve_agy = reserve_home.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&reserve_agy).unwrap();
+        let rdb = reserve_agy.join("conversation_summaries.db");
+        let rconn = Connection::open(&rdb).unwrap();
+        rconn
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (
+                     conversation_id TEXT PRIMARY KEY,
+                     title TEXT,
+                     workspace_uris TEXT,
+                     last_modified_time TEXT,
+                     nesting_depth INTEGER,
+                     parent_conversation_id TEXT,
+                     raw_summary BLOB
+                 );",
+            )
+            .unwrap();
+        let sid_newest = "00000000-0000-4000-8000-000000000951";
+        let sid_older_big = "00000000-0000-4000-8000-000000000952";
+        rconn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, 'Newest Small Summary', '[]', '2026-12-23T16:10:00Z', 0, '', X'')",
+                rusqlite::params![sid_newest],
+            )
+            .unwrap();
+        rconn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, ?2, '[]', '2026-12-23T16:00:00Z', 0, '', X'')",
+                rusqlite::params![sid_older_big, "B".repeat(2_000)],
+            )
+            .unwrap();
+        drop(rconn);
+        for sid in [sid_newest, sid_older_big] {
+            let logs = reserve_agy
+                .join("brain")
+                .join(sid)
+                .join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(
+                logs.join("transcript.jsonl"),
+                format!(
+                    "{{\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-23T16:10:00Z\",\"content\":\"newest_reserved_budget_needle {}\"}}\n",
+                    "x".repeat(1_100)
+                ),
+            )
+            .unwrap();
+        }
+        let canon_rhome = fs::canonicalize(reserve_home.path()).unwrap();
+        for q in [Some("newest_reserved_budget_needle".to_owned()), None] {
+            let mut req = TextSearchRequest::from_home(canon_rhome.clone());
+            req.harnesses = BTreeSet::from([Harness::Agy]);
+            req.query = q;
+            req.observed_processes = Some(Vec::new());
+            req.limits.max_bytes_per_session = 2_048;
+            req.limits.max_total_scan_bytes = 2_500;
+            let rep = search_text(&req, &Cancellation::default()).unwrap();
+            assert_valid_report(&report_validator, &rep);
+            assert_eq!(rep.coverage[0].unavailable_sessions, 0);
+            assert!(rep.coverage[0].inspected_sessions >= 1);
+            assert!(!rep.hits.is_empty());
+            assert_eq!(rep.hits[0].session.session_id, sid_newest);
+        }
+        // Verify `peek_precharged_bytes` floor credit: under `max_total_scan_bytes = 3_100`
+        // (`lookahead_pool = 1_052 >= 1_024`), `sid_older_big` is prefetched (`1_052` B
+        // precharged), leaving `remaining_total < 1_024` after `sid_newest` (`~1_260` B)
+        // while `remaining_total + peek_precharged_bytes >= 1_024`, so both sessions are
+        // inspected rather than skipping `sid_older_big`:
+        let mut peek_req = TextSearchRequest::from_home(canon_rhome.clone());
+        peek_req.harnesses = BTreeSet::from([Harness::Agy]);
+        peek_req.query = Some("newest_reserved_budget_needle".to_owned());
+        peek_req.observed_processes = Some(Vec::new());
+        peek_req.limits.max_bytes_per_session = 2_048;
+        peek_req.limits.max_total_scan_bytes = 3_100;
+        let peek_rep = search_text(&peek_req, &Cancellation::default()).unwrap();
+        assert_valid_report(&report_validator, &peek_rep);
+        assert_eq!(peek_rep.coverage[0].inspected_sessions, 2);
+        assert_eq!(peek_rep.coverage[0].skipped_budget_sessions, 0);
+        assert_eq!(peek_rep.coverage[0].bytes_capped_sessions, 1);
+
+        // 2) Cancellation tripping during `ensure_session_loaded` must skip
+        //    candidate inspection without falling through to uncached `lookup_top_level_summary`:
+        let cancel_token = Arc::new(Cancellation::default());
+        let cancel_for_hook = Arc::clone(&cancel_token);
+        let cancel_sqlite_opens = Arc::new(AtomicUsize::new(0));
+        let opens_for_hook = Arc::clone(&cancel_sqlite_opens);
+        let cancel_jsonl_opens = Arc::new(AtomicUsize::new(0));
+        let jsonl_opens_for_hook = Arc::clone(&cancel_jsonl_opens);
+        let expected_rdb = fs::canonicalize(&rdb).unwrap();
+        let expected_rdb_2 = expected_rdb.clone();
+        let rhome_for_hook = canon_rhome.clone();
+        crowprims_transcripts::set_test_post_admit_hook(Some(Box::new(move |admitted| {
+            if admitted == expected_rdb {
+                // Fire cancellation during `open_sqlite_leaf_250ms` so
+                // `ensure_session_loaded`'s pre-row-0 `stop.should_stop()` fires
+                // (`loaded_count == 0`, leaving `sid_0` uncached):
+                cancel_for_hook.cancel();
+            } else if admitted.starts_with(&rhome_for_hook)
+                && admitted
+                    .file_name()
+                    .is_some_and(|f| f == "transcript.jsonl")
+            {
+                jsonl_opens_for_hook.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+        crowprims_transcripts::set_test_pre_sqlite_open_hook(Some(Box::new(move |leaf| {
+            if leaf == expected_rdb_2 {
+                opens_for_hook.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+        let mut cancel_req = TextSearchRequest::from_home(canon_rhome.clone());
+        cancel_req.harnesses = BTreeSet::from([Harness::Agy]);
+        cancel_req.query = Some("newest_reserved_budget_needle".to_owned());
+        cancel_req.observed_processes = Some(Vec::new());
+        let cancel_rep = search_text(&cancel_req, &cancel_token).unwrap();
+        crowprims_transcripts::set_test_post_admit_hook(None);
+        crowprims_transcripts::set_test_pre_sqlite_open_hook(None);
+        assert_valid_report(&report_validator, &cancel_rep);
+        assert!(cancel_rep.cancelled);
+        assert_eq!(
+            cancel_sqlite_opens.load(Ordering::SeqCst),
+            1,
+            "observed pre-row-0 batch cancellation must not fall through to a second uncached SQLite lookup"
+        );
+        assert_eq!(
+            cancel_jsonl_opens.load(Ordering::SeqCst),
+            0,
+            "observed pre-row-0 batch cancellation must skip transcript.jsonl inspection"
+        );
+        assert_eq!(cancel_rep.coverage[0].inspected_sessions, 0);
+        assert_eq!(cancel_rep.coverage[0].skipped_budget_sessions, 2);
+
+        // 3) Multi-page JSONL `After` resume-pairing clip: when page 1 ends
+        //    after 500 items with a large `PLANNER_RESPONSE` (> `remaining_scan / 2`
+        //    bytes before page 2's `GENERIC` tool result), `search_text` must keep
+        //    paginating later turns and still find a query needle after the clip:
+        let multipage_home = tempfile::tempdir().unwrap();
+        let mp_agy = multipage_home.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&mp_agy).unwrap();
+        let mp_db = mp_agy.join("conversation_summaries.db");
+        let mp_conn = Connection::open(&mp_db).unwrap();
+        mp_conn
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (
+                     conversation_id TEXT PRIMARY KEY,
+                     title TEXT,
+                     workspace_uris TEXT,
+                     last_modified_time TEXT,
+                     nesting_depth INTEGER,
+                     parent_conversation_id TEXT,
+                     raw_summary BLOB
+                 );",
+            )
+            .unwrap();
+        let sid_mp = "00000000-0000-4000-8000-000000000953";
+        mp_conn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, 'Multipage Pairing Clip', '[]', '2026-12-23T16:20:00Z', 0, '', X'')",
+                rusqlite::params![sid_mp],
+            )
+            .unwrap();
+        drop(mp_conn);
+        let mp_logs = mp_agy
+            .join("brain")
+            .join(sid_mp)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&mp_logs).unwrap();
+        let mut mp_lines: Vec<String> = (0..497_u32)
+            .map(|idx| {
+                serde_json::json!({
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-23T16:20:00Z",
+                    "content": format!("turn {idx}")
+                })
+                .to_string()
+            })
+            .collect();
+        // Items 498 & 499 (2 tool_calls -> hits HARD_MAX_ITEMS = 500 with GENERIC #1!):
+        mp_lines.push(
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-23T16:20:01Z",
+                "padding": "p".repeat(16_000),
+                "tool_calls": [
+                    {"id": "c1", "name": "t1", "args": {}},
+                    {"id": "c2", "name": "t2", "args": {}}
+                ]
+            })
+            .to_string(),
+        );
+        // Item 500 (`GENERIC #1` finishes page 1; 120 KiB padding exceeds `remaining_scan / 2` (~50 KiB) on page 2):
+        mp_lines.push(
+            serde_json::json!({
+                "type": "GENERIC",
+                "source": "TOOL",
+                "created_at": "2026-12-23T16:20:02Z",
+                "status": "DONE",
+                "padding": "g".repeat(120_000),
+                "content": "r1"
+            })
+            .to_string(),
+        );
+        // Item 501 (first record on page 2 `PageMode::After` -> triggers `BudgetClipped` under 340 KiB session cap):
+        mp_lines.push(
+            serde_json::json!({
+                "type": "GENERIC",
+                "source": "TOOL",
+                "created_at": "2026-12-23T16:20:03Z",
+                "status": "DONE",
+                "content": "r2"
+            })
+            .to_string(),
+        );
+        // Items 502..=1000 (fill the rest of 500-item page 2 so the unique needle sits on page 3!):
+        for idx in 0..499_u32 {
+            mp_lines.push(
+                serde_json::json!({
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-23T16:20:03Z",
+                    "content": format!("p2 filler {idx}")
+                })
+                .to_string(),
+            );
+        }
+        // Item 1001 (page 3 turn holding the unique search needle — unreachable if page 2 stopped on `BudgetClipped`):
+        mp_lines.push(
+            serde_json::json!({
+                "type": "USER_INPUT",
+                "created_at": "2026-12-23T16:20:04Z",
+                "content": "post_pairing_clip_unique_needle_777"
+            })
+            .to_string(),
+        );
+        fs::write(
+            mp_logs.join("transcript.jsonl"),
+            format!("{}\n", mp_lines.join("\n")),
+        )
+        .unwrap();
+
+        let mut mp_req =
+            TextSearchRequest::from_home(fs::canonicalize(multipage_home.path()).unwrap());
+        mp_req.harnesses = BTreeSet::from([Harness::Agy]);
+        mp_req.query = Some("post_pairing_clip_unique_needle_777".to_owned());
+        mp_req.observed_processes = Some(Vec::new());
+        mp_req.limits.max_bytes_per_session = 340_000;
+        let mp_rep = search_text(&mp_req, &Cancellation::default()).unwrap();
+        assert_valid_report(&report_validator, &mp_rep);
+        assert_eq!(
+            mp_rep.hits.len(),
+            1,
+            "search_text must paginate onto page 3 past page 2 After-page pairing BudgetClipped"
+        );
+        assert_eq!(mp_rep.hits[0].session.session_id, sid_mp);
+        assert!(!mp_rep.hits[0].scan_truncated);
+    }
+
+    // On Unix, planting a symlink at `conversation_summaries.db-shm` mid-open
+    // must fail closed immediately (`UnsafeSource` -> `SourceRefused`) with zero
+    // retries AND zero `N`-candidate re-open amplification in `search_text`!
+    #[cfg(unix)]
+    {
+        let conv_dir = agy_root.join("conversations");
+        fs::create_dir_all(&conv_dir).unwrap();
+        for i in 1..=4_u8 {
+            let sid = format!("00000000-0000-4000-8000-00000000080{i}");
+            let cconn = Connection::open(conv_dir.join(format!("{sid}.db"))).unwrap();
+            cconn
+                .execute_batch(
+                    "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+                     INSERT INTO trajectory_metadata_blob VALUES ('main', X'');",
+                )
+                .unwrap();
+        }
+
+        let decoy = agy_root.join("decoy_secret.txt");
+        fs::write(&decoy, b"CANARY_DECOY").unwrap();
+        let sym_open_calls = Arc::new(AtomicUsize::new(0));
+        {
+            let c = Arc::clone(&sym_open_calls);
+            let expected_db = summaries_db.clone();
+            let shm_path = agy_root.join("conversation_summaries.db-shm");
+            let decoy_for_hook = decoy.clone();
+            crowprims_transcripts::set_test_pre_sqlite_open_hook(Some(Box::new(move |leaf| {
+                if leaf == expected_db {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    let _ = std::os::unix::fs::symlink(&decoy_for_hook, &shm_path);
+                }
+            })));
+        }
+
+        let mut sym_search_req =
+            TextSearchRequest::from_home(fs::canonicalize(home.path()).unwrap());
+        sym_search_req.harnesses = BTreeSet::from([Harness::Agy]);
+        sym_search_req.query = Some("shared_agy_batch_token".to_owned());
+        sym_search_req.observed_processes = Some(Vec::new());
+        let sym_rep = search_text(&sym_search_req, &Cancellation::default()).unwrap();
+        assert_valid_report(&report_validator, &sym_rep);
+        assert_eq!(
+            sym_rep.coverage[0].store_status,
+            SearchStoreStatus::SourceRefused
+        );
+        assert_eq!(
+            sym_open_calls.load(Ordering::SeqCst),
+            1,
+            "AgySummaryBatch must record terminal UnsafeSource on first open without N-candidate re-opens"
+        );
+
+        let sym_err = read_transcript_page(&TranscriptPageRequest::from_home(
+            fs::canonicalize(home.path()).unwrap(),
+            Harness::Agy,
+            "00000000-0000-4000-8000-000000000801",
+        ))
+        .unwrap_err();
+        assert!(matches!(sym_err, TranscriptError::UnsafeSource { .. }));
     }
 }

@@ -12,10 +12,10 @@ use crate::unicode_match::{
     UNICODE_VERSION,
 };
 use crate::{
-    now_rfc3339, push_warning, read_transcript_page_with_stats, PageMode, PageReadStats, PageStop,
-    TranscriptError, TranscriptItem, TranscriptLimits, TranscriptPageRequest, TranscriptRoot,
-    TranscriptStatus, TranscriptWarning, TranscriptWarningCode, HARD_MAX_ITEMS,
-    HARD_MAX_ITEM_TEXT_BYTES, HARD_MAX_PAGE_BYTES, HARD_MAX_SOURCE_SCAN_BYTES,
+    now_rfc3339, push_warning, PageMode, PageReadStats, PageStop, TranscriptError, TranscriptItem,
+    TranscriptLimits, TranscriptPageRequest, TranscriptRoot, TranscriptStatus, TranscriptWarning,
+    TranscriptWarningCode, HARD_MAX_ITEMS, HARD_MAX_ITEM_TEXT_BYTES, HARD_MAX_PAGE_BYTES,
+    HARD_MAX_SOURCE_SCAN_BYTES,
 };
 use crowprims_sessions::{
     Cancellation, CensusCwd, CensusCwdMode, CensusLimits, CensusTime, DiscoveryRequest,
@@ -487,8 +487,10 @@ pub fn search_text(
     let mut results_truncated = false;
     let mut sessions_inspected_total: usize = 0;
     let mut total_scanned_bytes: usize = 0;
+    let mut agy_summary_batch = crate::drivers::agy::AgySummaryBatch::new();
 
-    for candidate in candidates {
+    for idx in 0..candidates.len() {
+        let candidate = candidates[idx].clone();
         let harness = candidate.harness;
         if check_stop(
             cancellation,
@@ -514,11 +516,19 @@ pub fn search_text(
             }
             continue;
         }
+        let precharged_peek = if harness == Harness::Agy {
+            agy_summary_batch.peek_precharged_bytes(&candidate.session_id)
+        } else {
+            0
+        };
         let remaining_total = request
             .limits
             .max_total_scan_bytes
             .saturating_sub(total_scanned_bytes);
-        let session_byte_budget = request.limits.max_bytes_per_session.min(remaining_total);
+        let session_byte_budget = request
+            .limits
+            .max_bytes_per_session
+            .min(remaining_total.saturating_add(precharged_peek));
         if session_byte_budget < 1024 {
             if let Some(cov) = coverage_map.get_mut(&harness) {
                 cov.skipped_budget_sessions += 1;
@@ -528,16 +538,84 @@ pub fn search_text(
 
         sessions_inspected_total += 1;
         let transcript_root = transcript_root_for_candidate(&request.root, harness)?;
+        let mut precharged_for_current: usize = 0;
+        let mut effective_session_budget = session_byte_budget;
+        if harness == Harness::Agy
+            && crowprims_store::is_safe_session_segment(
+                &candidate.session_id,
+                crate::MAX_SESSION_ID_CHARS,
+                true,
+            )
+        {
+            let max_remaining_inspections = request
+                .limits
+                .max_sessions_inspected
+                .saturating_sub(sessions_inspected_total.saturating_sub(1));
+            let max_remaining_results = request.limits.max_results.saturating_sub(hits.len());
+            let agy_ids: Vec<String> = candidates[idx..]
+                .iter()
+                .take(max_remaining_inspections)
+                .filter(|c| c.harness == Harness::Agy)
+                .filter(|c| {
+                    crowprims_store::is_safe_session_segment(
+                        &c.session_id,
+                        crate::MAX_SESSION_ID_CHARS,
+                        true,
+                    )
+                })
+                .map(|c| c.session_id.clone())
+                .collect();
+            let stop = PageStop {
+                cancellation,
+                deadline: Some(deadline),
+            };
+            let (fetched_chunk_bytes, batch_stopped) = agy_summary_batch.ensure_session_loaded(
+                &transcript_root,
+                &candidate.session_id,
+                &agy_ids,
+                max_remaining_inspections,
+                max_remaining_results,
+                request.limits.max_bytes_per_session,
+                remaining_total,
+                &stop,
+            );
+            total_scanned_bytes = total_scanned_bytes.saturating_add(fetched_chunk_bytes);
+            if batch_stopped {
+                let _ = check_stop(
+                    cancellation,
+                    deadline,
+                    &mut cancelled,
+                    &mut elapsed_limit_reached,
+                );
+                sessions_inspected_total -= 1;
+                if let Some(cov) = coverage_map.get_mut(&harness) {
+                    cov.skipped_budget_sessions += 1;
+                }
+                continue;
+            }
+            precharged_for_current = agy_summary_batch.take_precharged_bytes(&candidate.session_id);
+            let remaining_after_prefetch = request
+                .limits
+                .max_total_scan_bytes
+                .saturating_sub(total_scanned_bytes);
+            effective_session_budget = request
+                .limits
+                .max_bytes_per_session
+                .min(remaining_after_prefetch.saturating_add(precharged_for_current));
+        }
         let Some(cov) = coverage_map.get_mut(&harness) else {
             continue;
         };
+        let inspected_sid = candidate.session_id.clone();
+        let total_before_inspect = total_scanned_bytes;
 
         match &compiled_query {
             CompiledQuery::Browse => {
                 inspect_browse_candidate(
                     candidate,
                     transcript_root,
-                    session_byte_budget,
+                    (harness == Harness::Agy).then_some(&agy_summary_batch),
+                    effective_session_budget,
                     deadline,
                     cancellation,
                     &mut cancelled,
@@ -553,10 +631,11 @@ pub fn search_text(
                 inspect_search_candidate(
                     candidate,
                     &transcript_root,
+                    (harness == Harness::Agy).then_some(&agy_summary_batch),
                     folded_terms,
                     request.include_snippets,
                     request.include_tool_payloads,
-                    session_byte_budget,
+                    effective_session_budget,
                     deadline,
                     cancellation,
                     &mut cancelled,
@@ -568,6 +647,25 @@ pub fn search_text(
                     &mut warnings_truncated,
                 );
             }
+        }
+        if precharged_for_current > 0 {
+            let added_by_inspect = total_scanned_bytes.saturating_sub(total_before_inspect);
+            total_scanned_bytes -= precharged_for_current.min(added_by_inspect);
+        }
+        if harness == Harness::Agy {
+            agy_summary_batch.evict_session(&inspected_sid);
+        }
+    }
+
+    if let Some(late_agy_err) = agy_summary_batch.take_unreported_terminal_error() {
+        if let Some(agy_cov) = coverage_map.get_mut(&Harness::Agy) {
+            record_transcript_open_error(
+                "agy-sqlite-v1",
+                &late_agy_err,
+                agy_cov,
+                &mut warnings,
+                &mut warnings_truncated,
+            );
         }
     }
 
@@ -1261,6 +1359,7 @@ fn note_post_read_stop(
 fn inspect_browse_candidate(
     candidate: SessionRecord,
     transcript_root: TranscriptRoot,
+    agy_batch: Option<&crate::drivers::agy::AgySummaryBatch>,
     session_byte_budget: usize,
     deadline: Instant,
     cancellation: &Cancellation,
@@ -1289,7 +1388,8 @@ fn inspect_browse_candidate(
         deadline: Some(deadline),
     };
     let mut stats = PageReadStats::default();
-    let read_res = read_transcript_page_with_stats(&page_req, Some(&stop), &mut stats);
+    let read_res =
+        crate::read_transcript_page_with_agy_batch(&page_req, Some(&stop), &mut stats, agy_batch);
     let _ = note_post_read_stop(
         &stats,
         cancellation,
@@ -1409,6 +1509,7 @@ fn inspect_browse_candidate(
 fn inspect_search_candidate(
     candidate: SessionRecord,
     transcript_root: &TranscriptRoot,
+    agy_batch: Option<&crate::drivers::agy::AgySummaryBatch>,
     folded_terms: &[String],
     include_snippets: bool,
     include_tool_payloads: bool,
@@ -1491,7 +1592,12 @@ fn inspect_search_candidate(
             deadline: Some(deadline),
         };
         let mut stats = PageReadStats::default();
-        let read_res = read_transcript_page_with_stats(&page_req, Some(&stop), &mut stats);
+        let read_res = crate::read_transcript_page_with_agy_batch(
+            &page_req,
+            Some(&stop),
+            &mut stats,
+            agy_batch,
+        );
         let stopped_after_read = note_post_read_stop(
             &stats,
             cancellation,

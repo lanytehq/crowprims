@@ -35,6 +35,7 @@ const DRIVER_ID: &str = "grok-sqlite-v1";
 const MAX_ITEM_VALUE_BYTES: usize = 65_536;
 const MAX_GROK_ROOT_BLOB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GROK_CHILD_BLOB_BYTES: usize = 16 * 1024 * 1024;
+const MIN_SQLITE_ROW_OVERHEAD: usize = 32;
 
 #[derive(Clone)]
 struct EmittedGrokItem {
@@ -83,7 +84,13 @@ pub(crate) fn try_read_page(
 
     let session_db = session_dir.path().join("session.sqlite");
     let mut conn = session_dir.open_sqlite_leaf_250ms("session.sqlite")?;
+    if initial_budget < MIN_SQLITE_ROW_OVERHEAD {
+        stats.budget_exhausted = true;
+        stats.scanned_source_bytes = initial_budget;
+        return Err(sqlite_interrupt_err(&session_db));
+    }
     conn.install_scan_budget(initial_budget);
+    stats.scanned_source_bytes = MIN_SQLITE_ROW_OVERHEAD;
     let (has_item_table, has_kv_table) = match check_grok_tables(&conn, &session_db) {
         Ok(pair) => pair,
         Err(err) => {
@@ -91,7 +98,6 @@ pub(crate) fn try_read_page(
             return Err(err);
         }
     };
-    stats.scanned_source_bytes = 32_usize.min(initial_budget);
     let fs_updated = session_dir
         .leaf_modified_time("session.sqlite")
         .and_then(system_time_to_rfc3339);
@@ -1335,4 +1341,92 @@ fn parse_grok_child_turn_blob(
         _ => return None,
     }
     Some(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn sqlite_drivers_enforce_uniform_32_byte_catalog_probe_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        // 1) Grok 2.x (`grok-sqlite-v1`)
+        let grok_sdir = home.join(".grok/agent-host/sessions/grok-floor-sid");
+        fs::create_dir_all(&grok_sdir).unwrap();
+        {
+            let conn = Connection::open(grok_sdir.join("session.sqlite")).unwrap();
+            conn.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);")
+                .unwrap();
+        }
+        let mut grok_req =
+            TranscriptPageRequest::from_home(home.to_path_buf(), Harness::Grok, "grok-floor-sid");
+        grok_req.limits.max_source_scan_bytes = 16;
+        let mut grok_stats = PageReadStats::default();
+        let grok_err = try_read_page(&grok_req, None, None, &mut grok_stats).unwrap_err();
+        assert!(grok_stats.budget_exhausted);
+        assert_eq!(grok_stats.scanned_source_bytes, 16);
+        assert!(matches!(
+            grok_err,
+            TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                ..
+            } if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+        ));
+
+        // 2) OpenCode (`opencode-sqlite-v2`)
+        let oc_dir = home.join(".local/share/opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        {
+            let conn = Connection::open(oc_dir.join("opencode.db")).unwrap();
+            conn.execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY);")
+                .unwrap();
+        }
+        let mut oc_req =
+            TranscriptPageRequest::from_home(home.to_path_buf(), Harness::OpenCode, "oc-floor");
+        oc_req.limits.max_source_scan_bytes = 16;
+        let mut oc_stats = PageReadStats::default();
+        let oc_err =
+            crate::drivers::opencode::read_page(&oc_req, None, None, &mut oc_stats).unwrap_err();
+        assert!(oc_stats.budget_exhausted);
+        assert_eq!(oc_stats.scanned_source_bytes, 16);
+        assert!(matches!(
+            oc_err,
+            TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                ..
+            } if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+        ));
+
+        // 3) Agy (`agy-sqlite-v1`)
+        let agy_dir = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&agy_dir).unwrap();
+        {
+            let conn = Connection::open(agy_dir.join("conversation_summaries.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let mut agy_req = TranscriptPageRequest::from_home(
+            home.to_path_buf(),
+            Harness::Agy,
+            "00000000-0000-4000-8000-000000000777",
+        );
+        agy_req.limits.max_source_scan_bytes = 16;
+        let mut agy_stats = PageReadStats::default();
+        let agy_err =
+            crate::drivers::agy::read_page(&agy_req, None, None, &mut agy_stats, None).unwrap_err();
+        assert!(agy_stats.budget_exhausted);
+        assert_eq!(agy_stats.scanned_source_bytes, 16);
+        assert!(matches!(
+            agy_err,
+            TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                ..
+            } if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+        ));
+    }
 }

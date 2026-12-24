@@ -12,6 +12,45 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `crowprims search-text --source-root <harness>=<path>` repeatable CLI flag
+  (mutually exclusive with `--home`, requiring `--liveness all`) exposing cold-backup
+  and forensic `TextSearchRequest::from_source_roots` store scans with `stderr`
+  source-root path redaction.
+
+### Changed
+
+- Bare `crowprims` invocation now renders built-in `--help` command usage
+  overview (`arg_required_else_help = true`) while invalid flags and operands
+  continue to emit non-echoing `stderr` diagnostics.
+- Human `crowprims search-text` output adds the `observed-live` / `not-observed`
+  liveness column (matching `crowprims list`) and appends aggregate coverage
+  counts (`eligible`, `inspected`, `unavailable`, `capped`, `skipped_budget`)
+  to the summary footer line.
+- Human `crowprims transcript` output moves `next_cursor` off the top `session`
+  header line onto a dedicated trailing `next_cursor\t<token>` footer line when
+  present (`--json` wire output unchanged).
+
+### Fixed
+
+- `crowprims_store::open_readonly_wal_sqlite_with_timeout` and
+  `crowprims-transcripts` `AdmittedDir::open_sqlite_leaf_250ms` now perform one
+  bounded `10 ms` retry strictly on clean `-wal`/`-shm` live-writer checkpoint
+  transitions (still failing closed immediately on any symlink, reparse point,
+  non-regular file, or directory/database swap), and `search_text` batches
+  read-only Agy `conversation_summaries.db` summary lookups into one short-lived
+  open per search call while preserving per-session scan byte accounting.
+- Agy `agy-sqlite-v1` `GENERIC` `ToolResult` parsing marks non-zero `exit_code`
+  and failure/cancellation statuses as `is_error: true`, and propagates
+  `tool_name` in FIFO order from immediately preceding `PLANNER_RESPONSE`
+  `tool_calls` across contiguous turn slices without misattributing mid-turn
+  backward `Tail` slices.
+- Agy `decode_agy_summary_row` now sets `budget_exhausted` when
+  `last_modified_time` is byte-clipped under tight per-session scan budgets, and
+  `grok-sqlite-v1`, `opencode-sqlite-v2`, and `agy-sqlite-v1` enforce a uniform
+  32-byte `sqlite_master` catalog-probe floor (`initial_budget < 32`).
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

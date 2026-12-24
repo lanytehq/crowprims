@@ -361,10 +361,154 @@ fn sqlite_file_uri_with_query(path: &Path, query: &str) -> Result<String, StoreE
     Ok(format_sqlite_file_uri_str(raw, query, cfg!(windows)))
 }
 
+type SidecarLens = (Option<u64>, Option<u64>, Option<u64>);
+
 fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut raw = path.as_os_str().to_os_string();
     raw.push(suffix);
     PathBuf::from(raw)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(all(not(unix), not(windows)))]
+    created: Option<std::time::SystemTime>,
+}
+
+fn db_file_identity(meta: &fs::Metadata) -> DbFileIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        DbFileIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        DbFileIdentity {
+            creation_time: meta.creation_time(),
+        }
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        DbFileIdentity {
+            created: meta.created().ok(),
+        }
+    }
+}
+
+fn stat_regular_db_identity_nofollow(
+    open_path: &Path,
+    report_path: &Path,
+    missing_as_changed: bool,
+) -> Result<DbFileIdentity, StoreError> {
+    let meta = fs::symlink_metadata(open_path).map_err(|source| {
+        if missing_as_changed && source.kind() == std::io::ErrorKind::NotFound {
+            StoreError::SourceChangedDuringRead {
+                path: report_path.to_path_buf(),
+            }
+        } else {
+            StoreError::Io {
+                path: report_path.to_path_buf(),
+                source,
+            }
+        }
+    })?;
+    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        return Err(StoreError::UnsafeSource {
+            path: report_path.to_path_buf(),
+        });
+    }
+    Ok(db_file_identity(&meta))
+}
+
+#[cfg(test)]
+type MidSqliteOpenHook = Box<dyn Fn(&Path) + Send + Sync>;
+
+#[cfg(test)]
+static TEST_MID_SQLITE_OPEN_HOOK: std::sync::Mutex<Option<MidSqliteOpenHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+static TEST_PRE_SCHEMA_VERSION_HOOK: std::sync::Mutex<Option<MidSqliteOpenHook>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_mid_sqlite_open_hook(open_path: &Path) {
+    let slot = TEST_MID_SQLITE_OPEN_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ref hook) = *slot {
+        hook(open_path);
+    }
+}
+
+#[cfg(test)]
+fn run_pre_schema_version_hook(open_path: &Path) {
+    let slot = TEST_PRE_SCHEMA_VERSION_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ref hook) = *slot {
+        hook(open_path);
+    }
+}
+
+const fn is_incomplete_wal_shm_pair(wal_len: Option<u64>, shm_len: Option<u64>) -> bool {
+    (matches!(wal_len, Some(n) if n > 0) && shm_len.is_none())
+        || (wal_len.is_none() && shm_len.is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_retryable_sqlite_sidecar_open_err(
+    source: &rusqlite::Error,
+    open_path: &Path,
+    report_path: &Path,
+    initial_db_id: DbFileIdentity,
+    pre_has_shm: bool,
+    wal_path: &Path,
+    shm_path: &Path,
+    journal_path: &Path,
+) -> Result<bool, StoreError> {
+    if !matches!(
+        source,
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.extended_code != 1550
+                && matches!(
+                    err.code,
+                    rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::ReadOnly
+                )
+    ) {
+        return Ok(false);
+    }
+    let cur_db_id = stat_regular_db_identity_nofollow(open_path, report_path, true)?;
+    if cur_db_id != initial_db_id {
+        return Err(StoreError::SourceChangedDuringRead {
+            path: report_path.to_path_buf(),
+        });
+    }
+    let cur_wal = verify_optional_sidecar_regular_len(wal_path)?;
+    let cur_shm = verify_optional_sidecar_regular_len(shm_path)?;
+    let cur_journal = verify_optional_sidecar_regular_len(journal_path)?;
+    if cur_wal.is_some() && cur_journal.is_some() {
+        return Err(StoreError::UnsafeSource {
+            path: report_path.to_path_buf(),
+        });
+    }
+    if cur_journal.is_some_and(|n| n > 0) {
+        return Ok(false);
+    }
+    let observed_transition = (pre_has_shm && (cur_shm.is_none() || cur_wal.is_none()))
+        || (!pre_has_shm && cur_shm.is_some())
+        || is_incomplete_wal_shm_pair(cur_wal, cur_shm);
+    Ok(observed_transition)
 }
 
 /// Open a `SQLite` database strictly read-only without creating `-wal` / `-shm`
@@ -402,10 +546,30 @@ pub fn open_readonly_wal_sqlite(path: &Path) -> Result<Connection, StoreError> {
 /// Returns [`StoreError::UnsafeSource`] on symlinked/non-regular leaf or
 /// `-wal`/`-shm`/`-journal` sidecars, [`StoreError::Io`] on filesystem errors,
 /// or [`StoreError::Sqlite`] on `SQLite` open/transaction failures.
-#[allow(clippy::too_many_lines)]
 pub fn open_readonly_wal_sqlite_with_timeout(
     path: &Path,
     live_wal_busy_timeout: Option<Duration>,
+) -> Result<Connection, StoreError> {
+    open_readonly_wal_sqlite_with_timeout_bounded(path, live_wal_busy_timeout, 1)
+}
+
+/// Internal zero-retry entry point used by directory-pinned callers (such as
+/// `crowprims-transcripts` `AdmittedDir::open_sqlite_leaf_250ms`) that manage
+/// the single `10 ms` sidecar-transition retry alongside ancestor-chain
+/// re-verification so retries never nest (`2 x 2`).
+#[doc(hidden)]
+pub fn open_readonly_wal_sqlite_with_timeout_no_retry(
+    path: &Path,
+    live_wal_busy_timeout: Option<Duration>,
+) -> Result<Connection, StoreError> {
+    open_readonly_wal_sqlite_with_timeout_bounded(path, live_wal_busy_timeout, 0)
+}
+
+#[allow(clippy::too_many_lines)]
+fn open_readonly_wal_sqlite_with_timeout_bounded(
+    path: &Path,
+    live_wal_busy_timeout: Option<Duration>,
+    max_sidecar_retries: u8,
 ) -> Result<Connection, StoreError> {
     ensure_regular_nofollow(path)?;
     let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
@@ -428,140 +592,346 @@ pub fn open_readonly_wal_sqlite_with_timeout(
         source,
     })?;
     let open_path = canonical_parent.join(file_name);
-    ensure_regular_nofollow(&open_path)?;
+    let initial_db_id = stat_regular_db_identity_nofollow(&open_path, path, false)?;
     let wal_path = sidecar_path(&open_path, "-wal");
     let shm_path = sidecar_path(&open_path, "-shm");
     let journal_path = sidecar_path(&open_path, "-journal");
-    let shm_len = verify_optional_sidecar_regular_len(&shm_path)?;
-    let journal_len = verify_optional_sidecar_regular_len(&journal_path)?;
-    let wal_len = verify_optional_sidecar_regular_len(&wal_path)?;
 
-    if wal_len.is_some() && journal_len.is_some() {
-        return Err(StoreError::UnsafeSource {
-            path: path.to_path_buf(),
-        });
-    }
-    // Refuse non-empty rollback journals and incomplete `-wal`/`-shm` sidecar
-    // pairs before invoking `sqlite3_open_v2`, so SQLite never attempts
-    // hot-journal recovery or `-shm`/`-wal` sidecar synthesis on disk.
-    if journal_len.is_some_and(|n| n > 0) {
-        return Err(StoreError::Sqlite {
-            path: path.to_path_buf(),
-            source: rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY_RECOVERY),
-                Some(
-                    "refusing read-only SQLite open with unrecovered non-empty rollback journal"
-                        .to_owned(),
-                ),
-            ),
-        });
-    }
-    let has_shm = shm_len.is_some();
-    if (wal_len.is_some_and(|n| n > 0) && !has_shm) || (wal_len.is_none() && has_shm) {
-        return Err(StoreError::Sqlite {
-            path: path.to_path_buf(),
-            source: rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY_CANTINIT),
-                Some(
-                    "refusing read-only WAL open with incomplete -wal/-shm sidecar pair (zero-disk-write invariant)"
-                        .to_owned(),
-                ),
-            ),
-        });
-    }
-
-    // Read-only WAL and truncated-WAL live-writer rule:
-    // - Use `?immutable=1` ONLY when `-shm` is absent (`wal_len` is `None` or `Some(0)`).
-    // - Whenever `-shm` is present (with `wal_len` `Some(0)` after `TRUNCATE`
-    //   checkpoint / pre-first-write or `Some(> 0)`), open with
-    //   `?mode=ro&readonly_shm=1` so WAL read locks coordinate with live writers
-    //   while `-shm` is never created, truncated, or extended on disk.
-    let uri = if has_shm {
-        sqlite_file_uri_with_query(&open_path, "mode=ro&readonly_shm=1")?
-    } else {
-        sqlite_file_uri_with_query(&open_path, "immutable=1")?
-    };
-    let connection = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|source| {
-        if matches!(
-            &source,
-            rusqlite::Error::SqliteFailure(err, _) if err.extended_code == 1550
-        ) {
-            StoreError::UnsafeSource {
-                path: path.to_path_buf(),
-            }
-        } else {
-            StoreError::Sqlite {
-                path: path.to_path_buf(),
-                source,
+    // Up to `max_sidecar_retries` (at most 1) bounded 10 ms retry is permitted
+    // strictly when a concurrent live writer checkpoints or opens/closes
+    // `-wal`/`-shm` mid-open while `<db>` remains the exact same regular
+    // non-symlink file. Any symlink, reparse point, non-regular file,
+    // `-wal`+`-journal` coexistence, non-empty rollback `-journal`, or `<db>`
+    // replacement fails closed immediately.
+    for attempt in 0..=max_sidecar_retries {
+        if attempt > 0 {
+            let cur_db_id = stat_regular_db_identity_nofollow(&open_path, path, true)?;
+            if cur_db_id != initial_db_id {
+                return Err(StoreError::SourceChangedDuringRead {
+                    path: path.to_path_buf(),
+                });
             }
         }
-    })?;
 
-    reverify_regular_after_open(&open_path)?;
-    let post_wal_len = verify_optional_sidecar_regular_len(&wal_path)?;
-    let post_shm_len = verify_optional_sidecar_regular_len(&shm_path)?;
-    let post_journal_len = verify_optional_sidecar_regular_len(&journal_path)?;
-    if post_journal_len.is_some_and(|n| n > 0)
-        || (has_shm && (post_shm_len.is_none() || post_wal_len.is_none()))
-        || (post_wal_len.is_some_and(|n| n > 0) && post_shm_len.is_none())
-        || (post_wal_len.is_none() && post_shm_len.is_some())
-        || (post_wal_len.is_some() && post_journal_len.is_some())
-    {
-        return Err(StoreError::SourceChangedDuringRead {
-            path: path.to_path_buf(),
-        });
-    }
+        let shm_len = verify_optional_sidecar_regular_len(&shm_path)?;
+        let journal_len = verify_optional_sidecar_regular_len(&journal_path)?;
+        let wal_len = verify_optional_sidecar_regular_len(&wal_path)?;
 
-    if has_shm {
-        if let Some(timeout) = live_wal_busy_timeout {
-            connection
-                .busy_timeout(timeout)
-                .map_err(|source| StoreError::Sqlite {
+        if wal_len.is_some() && journal_len.is_some() {
+            return Err(StoreError::UnsafeSource {
+                path: path.to_path_buf(),
+            });
+        }
+        // Refuse non-empty rollback journals and incomplete `-wal`/`-shm` sidecar
+        // pairs before invoking `sqlite3_open_v2`, so SQLite never attempts
+        // hot-journal recovery or `-shm`/`-wal` sidecar synthesis on disk.
+        if journal_len.is_some_and(|n| n > 0) {
+            return Err(StoreError::Sqlite {
+                path: path.to_path_buf(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY_RECOVERY),
+                    Some(
+                        "refusing read-only SQLite open with unrecovered non-empty rollback journal"
+                            .to_owned(),
+                    ),
+                ),
+            });
+        }
+        let has_shm = shm_len.is_some();
+        if is_incomplete_wal_shm_pair(wal_len, shm_len) {
+            if attempt < max_sidecar_retries {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            return Err(StoreError::Sqlite {
+                path: path.to_path_buf(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY_CANTINIT),
+                    Some(
+                        "refusing read-only WAL open with incomplete -wal/-shm sidecar pair (zero-disk-write invariant)"
+                            .to_owned(),
+                    ),
+                ),
+            });
+        }
+
+        // Read-only WAL and truncated-WAL live-writer rule:
+        // - Use `?immutable=1` ONLY when `-shm` is absent (`wal_len` is `None` or `Some(0)`).
+        // - Whenever `-shm` is present (with `wal_len` `Some(0)` after `TRUNCATE`
+        //   checkpoint / pre-first-write or `Some(> 0)`), open with
+        //   `?mode=ro&readonly_shm=1` so WAL read locks coordinate with live writers
+        //   while `-shm` is never created, truncated, or extended on disk.
+        let uri = if has_shm {
+            sqlite_file_uri_with_query(&open_path, "mode=ro&readonly_shm=1")?
+        } else {
+            sqlite_file_uri_with_query(&open_path, "immutable=1")?
+        };
+        let connection = match Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        ) {
+            Ok(conn) => conn,
+            Err(source) => {
+                if matches!(
+                    &source,
+                    rusqlite::Error::SqliteFailure(err, _) if err.extended_code == 1550
+                ) {
+                    return Err(StoreError::UnsafeSource {
+                        path: path.to_path_buf(),
+                    });
+                }
+                if attempt < max_sidecar_retries
+                    && is_retryable_sqlite_sidecar_open_err(
+                        &source,
+                        &open_path,
+                        path,
+                        initial_db_id,
+                        has_shm,
+                        &wal_path,
+                        &shm_path,
+                        &journal_path,
+                    )?
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                return Err(StoreError::Sqlite {
                     path: path.to_path_buf(),
                     source,
-                })?;
+                });
+            }
+        };
+
+        #[cfg(test)]
+        run_mid_sqlite_open_hook(&open_path);
+
+        // Stage 1 post-open check BEFORE any query/pragma enters `lockBtree` /
+        // `sqlite3WalOpen`: if a live writer closed and unlinked `-wal`/`-shm`
+        // during `open_with_flags`, dropping `connection` here avoids entering
+        // `sqlite3WalOpen`. (Under `unsafe_code = "forbid"`, upstream SQLite's
+        // built-in VFS lacks a `readonly_wal=1` URI flag alongside `readonly_shm=1`,
+        // so a writer unlinking `-wal`/`-shm` strictly in the sub-millisecond
+        // post-Stage-1 / pre-`SHARED_LOCK` micro-window before `PRAGMA schema_version;`
+        // can still cause `sqlite3WalOpen` to create a 0-byte `-wal` before
+        // `readonly_shm=1` refuses `-shm`; see DDR-0004 Recorded Residual 4.)
+        if let Err(err) = reverify_regular_after_open(&open_path) {
+            drop(connection);
+            return Err(match err {
+                StoreError::UnsafeSource { .. } => StoreError::UnsafeSource {
+                    path: path.to_path_buf(),
+                },
+                StoreError::SourceChangedDuringRead { .. } => StoreError::SourceChangedDuringRead {
+                    path: path.to_path_buf(),
+                },
+                other => other,
+            });
         }
+        let mid_db_id = match stat_regular_db_identity_nofollow(&open_path, path, true) {
+            Ok(id) => id,
+            Err(err) => {
+                drop(connection);
+                return Err(err);
+            }
+        };
+        if mid_db_id != initial_db_id {
+            drop(connection);
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+        let mid_sidecars = (|| -> Result<SidecarLens, StoreError> {
+            let pw = verify_optional_sidecar_regular_len(&wal_path)?;
+            let ps = verify_optional_sidecar_regular_len(&shm_path)?;
+            let pj = verify_optional_sidecar_regular_len(&journal_path)?;
+            Ok((pw, ps, pj))
+        })();
+        let (mid_wal_len, mid_shm_len, mid_journal_len) = match mid_sidecars {
+            Ok(t) => t,
+            Err(err) => {
+                drop(connection);
+                return Err(err);
+            }
+        };
+        if mid_wal_len.is_some() && mid_journal_len.is_some() {
+            drop(connection);
+            return Err(StoreError::UnsafeSource {
+                path: path.to_path_buf(),
+            });
+        }
+        if mid_journal_len.is_some_and(|n| n > 0) {
+            drop(connection);
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+        let mid_transitioned = (has_shm && (mid_shm_len.is_none() || mid_wal_len.is_none()))
+            || (!has_shm && mid_shm_len.is_some())
+            || is_incomplete_wal_shm_pair(mid_wal_len, mid_shm_len);
+        if mid_transitioned {
+            drop(connection);
+            if attempt < max_sidecar_retries {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+
+        if has_shm {
+            if let Some(timeout) = live_wal_busy_timeout {
+                if let Err(source) = connection.busy_timeout(timeout) {
+                    drop(connection);
+                    return Err(StoreError::Sqlite {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+        }
+        #[cfg(test)]
+        run_pre_schema_version_hook(&open_path);
+
+        // Force all ephemeral B-trees (`GROUP BY`, subqueries) and `ORDER BY`
+        // VdbeSorter runs strictly into memory (`temp_store = MEMORY`, verified == 2)
+        // with zero worker threads and bounded page cache, then execute
+        // `PRAGMA schema_version;` inside `BEGIN;` BEFORE returning `Ok(connection)`
+        // so `sqlite3PagerSharedLock` opens `-wal`/`-shm` and locks the WAL read
+        // snapshot inside the 1-retry boundary.
+        let init_res: Result<i64, rusqlite::Error> = (|| {
+            connection.execute_batch(
+                "PRAGMA query_only = ON; \
+                 PRAGMA temp_store = MEMORY; \
+                 PRAGMA cache_size = -16384; \
+                 PRAGMA mmap_size = 0; \
+                 PRAGMA threads = 0; \
+                 BEGIN;",
+            )?;
+            let mode: i64 = connection.query_row("PRAGMA temp_store;", [], |r| r.get(0))?;
+            let _schema_ver: i64 =
+                connection.query_row("PRAGMA schema_version;", [], |r| r.get(0))?;
+            Ok(mode)
+        })();
+        let temp_store_mode = match init_res {
+            Ok(mode) => mode,
+            Err(source) => {
+                let _ = connection.execute_batch("COMMIT;");
+                drop(connection);
+                if attempt < max_sidecar_retries
+                    && is_retryable_sqlite_sidecar_open_err(
+                        &source,
+                        &open_path,
+                        path,
+                        initial_db_id,
+                        has_shm,
+                        &wal_path,
+                        &shm_path,
+                        &journal_path,
+                    )?
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                return Err(StoreError::Sqlite {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        if temp_store_mode != 2 {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            return Err(StoreError::Sqlite {
+                path: path.to_path_buf(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                    Some("failed to enforce PRAGMA temp_store = MEMORY".to_owned()),
+                ),
+            });
+        }
+
+        // Stage 2 post-lock verification once the WAL read snapshot is locked.
+        if let Err(err) = reverify_regular_after_open(&open_path) {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            return Err(match err {
+                StoreError::UnsafeSource { .. } => StoreError::UnsafeSource {
+                    path: path.to_path_buf(),
+                },
+                StoreError::SourceChangedDuringRead { .. } => StoreError::SourceChangedDuringRead {
+                    path: path.to_path_buf(),
+                },
+                other => other,
+            });
+        }
+        let post_db_id = match stat_regular_db_identity_nofollow(&open_path, path, true) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = connection.execute_batch("COMMIT;");
+                drop(connection);
+                return Err(err);
+            }
+        };
+        if post_db_id != initial_db_id {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+
+        let post_sidecars = (|| -> Result<SidecarLens, StoreError> {
+            let pw = verify_optional_sidecar_regular_len(&wal_path)?;
+            let ps = verify_optional_sidecar_regular_len(&shm_path)?;
+            let pj = verify_optional_sidecar_regular_len(&journal_path)?;
+            Ok((pw, ps, pj))
+        })();
+        let (post_wal_len, post_shm_len, post_journal_len) = match post_sidecars {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = connection.execute_batch("COMMIT;");
+                drop(connection);
+                return Err(err);
+            }
+        };
+        if post_wal_len.is_some() && post_journal_len.is_some() {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            return Err(StoreError::UnsafeSource {
+                path: path.to_path_buf(),
+            });
+        }
+        if post_journal_len.is_some_and(|n| n > 0) {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+        let sidecar_transitioned = (has_shm && (post_shm_len.is_none() || post_wal_len.is_none()))
+            || (!has_shm && post_shm_len.is_some())
+            || is_incomplete_wal_shm_pair(post_wal_len, post_shm_len);
+        if sidecar_transitioned {
+            let _ = connection.execute_batch("COMMIT;");
+            drop(connection);
+            if attempt < max_sidecar_retries {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            return Err(StoreError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            });
+        }
+
+        return Ok(connection);
     }
-    // Force all ephemeral B-trees (`GROUP BY`, subqueries) and `ORDER BY`
-    // VdbeSorter runs strictly into memory (`temp_store = MEMORY`, verified == 2)
-    // with zero worker threads and bounded page cache before any query executes.
-    connection
-        .execute_batch(
-            "PRAGMA query_only = ON; \
-             PRAGMA temp_store = MEMORY; \
-             PRAGMA cache_size = -16384; \
-             PRAGMA mmap_size = 0; \
-             PRAGMA threads = 0; \
-             BEGIN;",
-        )
-        .map_err(|source| StoreError::Sqlite {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    let temp_store_mode: i64 = connection
-        .query_row("PRAGMA temp_store;", [], |r| r.get(0))
-        .map_err(|source| StoreError::Sqlite {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if temp_store_mode != 2 {
-        let _ = connection.execute_batch("COMMIT;");
-        return Err(StoreError::Sqlite {
-            path: path.to_path_buf(),
-            source: rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
-                Some("failed to enforce PRAGMA temp_store = MEMORY".to_owned()),
-            ),
-        });
-    }
-    Ok(connection)
+
+    Err(StoreError::SourceChangedDuringRead {
+        path: path.to_path_buf(),
+    })
 }
 
 #[cfg(test)]
@@ -1015,6 +1385,307 @@ mod tests {
                 );
             }
             other => panic!("expected StoreError::Io on -shm sidecar stat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn mid_open_wal_checkpoint_transition_retries_once_while_symlink_or_db_swap_fails_immediately()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct ClearMidHook;
+        impl Drop for ClearMidHook {
+            fn drop(&mut self) {
+                *TEST_MID_SQLITE_OPEN_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                *TEST_PRE_SCHEMA_VERSION_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        }
+
+        let _clear = ClearMidHook;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+
+        // 1) Live WAL writer closes & checkpoints mid-open on attempt 0 (removing
+        //    `-wal` and `-shm` between `BEGIN;` and `PRAGMA schema_version;`):
+        //    single retry succeeds!
+        let db1 = root.join("live_to_closed.sqlite");
+        let writer1 = Connection::open(&db1).unwrap();
+        writer1
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT NOT NULL);
+                 INSERT INTO t VALUES (1, 'checkpointed_cleanly');",
+            )
+            .unwrap();
+        assert!(sidecar_path(&db1, "-wal").exists());
+        let writer_slot: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(Some(writer1)));
+        let calls1 = Arc::new(AtomicUsize::new(0));
+        {
+            let ws = Arc::clone(&writer_slot);
+            let c = Arc::clone(&calls1);
+            let target = db1.clone();
+            *TEST_MID_SQLITE_OPEN_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Box::new(move |opened| {
+                    if opened == target {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            if let Some(w) = ws.lock().unwrap().take() {
+                                drop(w);
+                            }
+                        }
+                    }
+                }));
+        }
+        let reader1 =
+            open_readonly_wal_sqlite_with_timeout(&db1, Some(Duration::from_millis(250))).unwrap();
+        assert_eq!(calls1.load(Ordering::SeqCst), 2, "must succeed on 1 retry");
+        *TEST_MID_SQLITE_OPEN_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let val1: String = reader1
+            .query_row("SELECT v FROM t WHERE k = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(val1, "checkpointed_cleanly");
+        let _ = reader1.execute_batch("COMMIT;");
+        drop(reader1);
+        assert!(!sidecar_path(&db1, "-wal").exists());
+        assert!(!sidecar_path(&db1, "-shm").exists());
+
+        // 2) Cleanly closed WAL DB has a live writer start a WAL transaction
+        //    mid-open on attempt 0 (`!has_shm` -> `post_shm_len.is_some()`):
+        //    attempt 0 (`?immutable=1`) closes and attempt 1 opens via
+        //    `?mode=ro&readonly_shm=1`!
+        let db2 = root.join("closed_to_live.sqlite");
+        {
+            let w = Connection::open(&db2).unwrap();
+            w.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT NOT NULL);
+                 INSERT INTO t VALUES (1, 'initial');",
+            )
+            .unwrap();
+        }
+        assert!(!sidecar_path(&db2, "-shm").exists());
+        let spawned_writer: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
+        let calls2 = Arc::new(AtomicUsize::new(0));
+        {
+            let sw = Arc::clone(&spawned_writer);
+            let c = Arc::clone(&calls2);
+            let target = db2.clone();
+            *TEST_MID_SQLITE_OPEN_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Box::new(move |opened| {
+                    if opened == target {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            let w = Connection::open(&target).unwrap();
+                            w.execute_batch(
+                                "PRAGMA wal_autocheckpoint = 0;
+                                 INSERT INTO t VALUES (2, 'live_wal_turn');",
+                            )
+                            .unwrap();
+                            *sw.lock().unwrap() = Some(w);
+                        }
+                    }
+                }));
+        }
+        let reader2 =
+            open_readonly_wal_sqlite_with_timeout(&db2, Some(Duration::from_millis(250))).unwrap();
+        assert_eq!(calls2.load(Ordering::SeqCst), 2);
+        let cnt2: i64 = reader2
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt2, 2);
+        let _ = reader2.execute_batch("COMMIT;");
+        drop(reader2);
+        drop(spawned_writer.lock().unwrap().take());
+
+        // 3) Persistent sidecar mismatch across BOTH attempts fails closed with
+        //    `SourceChangedDuringRead` after at most 1 retry (`calls == 2`).
+        let db3 = root.join("persistent_mismatch.sqlite");
+        {
+            let w = Connection::open(&db3).unwrap();
+            w.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY);")
+                .unwrap();
+        }
+        let calls3 = Arc::new(AtomicUsize::new(0));
+        {
+            let c = Arc::clone(&calls3);
+            let target = db3.clone();
+            *TEST_MID_SQLITE_OPEN_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Box::new(move |opened| {
+                    if opened == target {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        let shm = sidecar_path(&target, "-shm");
+                        if n == 0 {
+                            // Attempt 0: orphan -shm appears post-open; remove it just fast enough?
+                            // No: leave orphan -shm -> attempt 1 pre-open sees orphan -shm and fails!
+                            fs::write(&shm, vec![0_u8; 32_768]).unwrap();
+                        }
+                    }
+                }));
+        }
+        let err3 = open_readonly_wal_sqlite(&db3).unwrap_err();
+        assert_eq!(calls3.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            err3,
+            StoreError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(ffi_err, _),
+                ..
+            } if ffi_err.extended_code == rusqlite::ffi::SQLITE_READONLY_CANTINIT
+        ));
+        let _ = fs::remove_file(sidecar_path(&db3, "-shm"));
+
+        // 4) Symlink planted at `-shm` mid-open on Unix fails closed IMMEDIATELY
+        //    on attempt 0 (`UnsafeSource`, zero retries)!
+        #[cfg(unix)]
+        {
+            let db4 = root.join("symlink_race.sqlite");
+            {
+                let w = Connection::open(&db4).unwrap();
+                w.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY);")
+                    .unwrap();
+            }
+            let decoy = root.join("decoy.txt");
+            fs::write(&decoy, b"secret").unwrap();
+            let calls4 = Arc::new(AtomicUsize::new(0));
+            {
+                let c = Arc::clone(&calls4);
+                let target = db4.clone();
+                let decoy_for_hook = decoy.clone();
+                *TEST_MID_SQLITE_OPEN_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Box::new(move |opened| {
+                        if opened == target {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let _ = std::os::unix::fs::symlink(
+                                &decoy_for_hook,
+                                sidecar_path(&target, "-shm"),
+                            );
+                        }
+                    }));
+            }
+            let err4 = open_readonly_wal_sqlite(&db4).unwrap_err();
+            assert!(matches!(err4, StoreError::UnsafeSource { .. }));
+            assert_eq!(
+                calls4.load(Ordering::SeqCst),
+                1,
+                "symlink race must never retry"
+            );
+
+            // 5) Main `<db>` inode replacement mid-open fails closed IMMEDIATELY
+            //    on attempt 0 (`SourceChangedDuringRead`, zero retries)!
+            let db5 = root.join("inode_swap.sqlite");
+            let db5_replacement = root.join("inode_swap_other.sqlite");
+            for p in [&db5, &db5_replacement] {
+                let w = Connection::open(p).unwrap();
+                w.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY);")
+                    .unwrap();
+            }
+            let calls5 = Arc::new(AtomicUsize::new(0));
+            {
+                let c = Arc::clone(&calls5);
+                let target = db5.clone();
+                let repl = db5_replacement.clone();
+                *TEST_MID_SQLITE_OPEN_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Box::new(move |opened| {
+                        if opened == target {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            fs::rename(&repl, &target).unwrap();
+                        }
+                    }));
+            }
+            let err5 = open_readonly_wal_sqlite(&db5).unwrap_err();
+            assert!(matches!(err5, StoreError::SourceChangedDuringRead { .. }));
+            assert_eq!(
+                calls5.load(Ordering::SeqCst),
+                1,
+                "database inode replacement must never retry"
+            );
+            *TEST_MID_SQLITE_OPEN_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+
+            // 6) Live WAL writer closes & unlinks `-wal`/`-shm` right between
+            //    `BEGIN;` and `PRAGMA schema_version;` (`sqlite3PagerSharedLock`):
+            //    `PRAGMA schema_version;` inside `open_readonly_wal_sqlite_with_timeout`
+            //    catches the transition on attempt 0 and recovers cleanly on attempt 1!
+            let db6 = root.join("pre_schema_version_race.sqlite");
+            let writer6 = Connection::open(&db6).unwrap();
+            writer6
+                .execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                     PRAGMA wal_autocheckpoint = 0;
+                     CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT NOT NULL);
+                     INSERT INTO t VALUES (1, 'locked_after_schema_version');",
+                )
+                .unwrap();
+            assert!(sidecar_path(&db6, "-shm").exists());
+            let ws6: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(Some(writer6)));
+            let calls6 = Arc::new(AtomicUsize::new(0));
+            {
+                let ws = Arc::clone(&ws6);
+                let c = Arc::clone(&calls6);
+                let target = db6.clone();
+                *TEST_PRE_SCHEMA_VERSION_HOOK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Box::new(move |opened| {
+                        if opened == target {
+                            let n = c.fetch_add(1, Ordering::SeqCst);
+                            if n == 0 {
+                                if let Some(w) = ws.lock().unwrap().take() {
+                                    drop(w);
+                                }
+                            }
+                        }
+                    }));
+            }
+            let reader6 =
+                open_readonly_wal_sqlite_with_timeout(&db6, Some(Duration::from_millis(250)))
+                    .unwrap();
+            *TEST_PRE_SCHEMA_VERSION_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            assert_eq!(
+                calls6.load(Ordering::SeqCst),
+                2,
+                "pre-schema_version WAL close must recover on 1 retry"
+            );
+            let v6: String = reader6
+                .query_row("SELECT v FROM t WHERE k = 1", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v6, "locked_after_schema_version");
+            let _ = reader6.execute_batch("COMMIT;");
+            drop(reader6);
+            assert!(
+                !sidecar_path(&db6, "-shm").exists(),
+                "readonly_shm=1 must never create a -shm sidecar across pre-lock transition"
+            );
+            assert!(
+                matches!(
+                    fs::metadata(sidecar_path(&db6, "-wal"))
+                        .map(|m| m.len())
+                        .ok(),
+                    None | Some(0)
+                ),
+                "-wal across pre-lock upstream sqlite3WalOpen window must be absent or 0 bytes"
+            );
         }
     }
 }

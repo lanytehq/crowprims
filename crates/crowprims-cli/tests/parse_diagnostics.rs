@@ -155,6 +155,117 @@ fn help_still_works_without_echoing_anything() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn bare_invocation_displays_help_overview_while_parse_errors_never_echo_inputs() {
+    let bare = crowprims().output().unwrap();
+    assert_eq!(bare.status.code(), Some(2));
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bare.stdout),
+        String::from_utf8_lossy(&bare.stderr)
+    );
+    assert!(
+        combined.contains("Usage: crowprims <COMMAND>"),
+        "bare crowprims must display command usage overview: {combined}"
+    );
+    assert!(
+        combined.contains("--help") && combined.contains("--version"),
+        "bare crowprims must document --help and --version: {combined}"
+    );
+    assert!(
+        !combined.contains("crowprims: invalid argument"),
+        "bare crowprims must not emit generic invalid-argument failure: {combined}"
+    );
+
+    for (args, secret) in [
+        (vec!["--unknown-secret-flag-991"], "unknown-secret-flag-991"),
+        (
+            vec!["search-text", "--liveness", "secret-bad-enum-882"],
+            "secret-bad-enum-882",
+        ),
+        (
+            vec!["search-text", "--source-root", "secret-no-equals-773"],
+            "secret-no-equals-773",
+        ),
+        (
+            vec![
+                "search-text",
+                "--source-root",
+                "secret-bad-harness-664=/tmp/secret-root-path-664",
+            ],
+            "secret-bad-harness-664",
+        ),
+        (
+            vec![
+                "search-text",
+                "--home",
+                "/tmp/secret-home-conflict-555",
+                "--source-root",
+                "agy=/tmp/secret-root-conflict-555",
+            ],
+            "secret-root-conflict-555",
+        ),
+        (
+            vec!["list", "--source-root", "agy=/tmp/secret-list-root-444"],
+            "secret-list-root-444",
+        ),
+        (
+            vec![
+                "get",
+                "agy",
+                "00000000-0000-4000-8000-000000000001",
+                "--source-root",
+                "agy=/tmp/secret-get-root-333",
+            ],
+            "secret-get-root-333",
+        ),
+        (
+            vec![
+                "search",
+                "--source-root",
+                "agy=/tmp/secret-search-root-222",
+                "--marker",
+                "role=dev",
+            ],
+            "secret-search-root-222",
+        ),
+        (
+            vec!["get", "agy", "--home", "/tmp/secret-missing-pos-111"],
+            "secret-missing-pos-111",
+        ),
+        (
+            vec![
+                "transcript",
+                "--source-root",
+                "/tmp/secret-missing-transcript-pos-112",
+            ],
+            "secret-missing-transcript-pos-112",
+        ),
+        (
+            vec!["help", "secret-unknown-subcmd-113"],
+            "secret-unknown-subcmd-113",
+        ),
+    ] {
+        let out = crowprims().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stdout.is_empty(),
+            "unexpected stdout for {args:?}: {stdout}"
+        );
+        assert!(
+            !stderr.contains(secret),
+            "parse error leaked caller input {secret:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("crowprims: invalid argument"),
+            "expected static invalid-argument diagnostic for {args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn unrepresentable_since_hours_fail_closed_on_the_binary() {
     let home = scratch_home("hours");
     // u64::MAX (integer overflow), 1e19 (hours-to-seconds overflow),

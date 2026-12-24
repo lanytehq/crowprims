@@ -25,7 +25,7 @@
 //!   symlinks, reparse points, and non-regular files return
 //!   [`TranscriptError::UnsafeSource`].
 
-use crate::{run_post_admit_hook, TranscriptError};
+use crate::{run_post_admit_hook, run_pre_sqlite_open_hook, TranscriptError};
 use rusqlite::limits::Limit;
 use rusqlite::Connection;
 use std::fs::{self, File};
@@ -158,6 +158,13 @@ fn validate_single_segment(segment: &str, err_path: &Path) -> Result<(), Transcr
     Ok(())
 }
 
+type SidecarLens = (Option<u64>, Option<u64>, Option<u64>);
+
+const fn is_incomplete_wal_shm_pair(wal_len: Option<u64>, shm_len: Option<u64>) -> bool {
+    (matches!(wal_len, Some(n) if n > 0) && shm_len.is_none())
+        || (wal_len.is_none() && shm_len.is_some())
+}
+
 fn refuse_unrecoverable_readonly_sidecars(
     db_display: &Path,
     wal_len: Option<u64>,
@@ -225,9 +232,10 @@ fn verify_sqlite_not_moved(conn: &Connection, display: &Path) -> Result<(), Tran
 #[allow(clippy::useless_conversion)]
 mod imp {
     use super::{
-        fs, refuse_unrecoverable_readonly_sidecars, run_post_admit_hook, validate_single_segment,
+        fs, is_incomplete_wal_shm_pair, refuse_unrecoverable_readonly_sidecars,
+        run_post_admit_hook, run_pre_sqlite_open_hook, validate_single_segment,
         verify_sqlite_not_moved, Arc, Component, DirEntryKind, Duration, File, Path, PathBuf,
-        PinnedSqliteConnection, TranscriptError,
+        PinnedSqliteConnection, SidecarLens, TranscriptError,
     };
     use rustix::fd::{AsFd, OwnedFd};
     use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags, CWD};
@@ -839,119 +847,209 @@ mod imp {
             let wal_name = format!("{db_name}-wal");
             let shm_name = format!("{db_name}-shm");
             let journal_name = format!("{db_name}-journal");
-            let wal_len = self.verify_optional_sidecar_statat_len(&wal_name)?;
-            let shm_len = self.verify_optional_sidecar_statat_len(&shm_name)?;
-            let journal_len = self.verify_optional_sidecar_statat_len(&journal_name)?;
-            refuse_unrecoverable_readonly_sidecars(&display, wal_len, shm_len, journal_len)?;
 
-            let pre_path_meta = fs::symlink_metadata(&display).map_err(|source| {
-                if source.kind() == std::io::ErrorKind::NotFound {
-                    TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    }
-                } else {
-                    TranscriptError::Io {
-                        path: display.clone(),
-                        source,
-                    }
-                }
-            })?;
-            if pre_path_meta.file_type().is_symlink() || !pre_path_meta.is_file() {
-                return Err(TranscriptError::UnsafeSource { path: display });
-            }
-            if (pre_path_meta.dev(), pre_path_meta.ino()) != expected_id {
-                return Err(TranscriptError::SourceChangedDuringRead { path: display });
-            }
-
-            let connection = crowprims_store::open_readonly_wal_sqlite_with_timeout(
-                &display,
-                Some(Duration::from_millis(250)),
-            )
-            .map_err(|err| match err {
-                crowprims_store::StoreError::Io { source, .. }
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    }
-                }
-                other => TranscriptError::from(other),
-            })?;
-            if let Err(source) =
-                connection.query_row("PRAGMA schema_version;", [], |r| r.get::<_, i64>(0))
-            {
-                let _ = connection.execute_batch("COMMIT;");
-                drop(connection);
-                return Err(TranscriptError::Sqlite {
-                    path: display,
-                    source,
-                });
-            }
-
-            let verify_res = (|| -> Result<(), TranscriptError> {
-                self.verify_chain_still_attached()?;
-                let post_st =
-                    statat(&self.fd, db_name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
-                        if err == rustix::io::Errno::NOENT {
-                            TranscriptError::SourceChangedDuringRead {
-                                path: display.clone(),
+            for attempt in 0..=1_u8 {
+                if attempt > 0 {
+                    self.verify_chain_still_attached()?;
+                    let retry_st =
+                        statat(&self.fd, db_name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
+                            if err == rustix::io::Errno::NOENT {
+                                TranscriptError::SourceChangedDuringRead {
+                                    path: display.clone(),
+                                }
+                            } else {
+                                map_rustix_leaf_err(err, &display)
                             }
-                        } else {
-                            map_rustix_leaf_err(err, &display)
-                        }
-                    })?;
-                if FileType::from_raw_mode(post_st.st_mode) != FileType::RegularFile {
-                    return Err(TranscriptError::UnsafeSource {
-                        path: display.clone(),
-                    });
+                        })?;
+                    if FileType::from_raw_mode(retry_st.st_mode) != FileType::RegularFile {
+                        return Err(TranscriptError::UnsafeSource { path: display });
+                    }
+                    if (retry_st.st_dev as u64, retry_st.st_ino as u64) != expected_id {
+                        return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                    }
                 }
-                if (post_st.st_dev as u64, post_st.st_ino as u64) != expected_id {
-                    return Err(TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    });
-                }
-                let post_wal = self.verify_optional_sidecar_statat_len(&wal_name)?;
-                let post_shm = self.verify_optional_sidecar_statat_len(&shm_name)?;
-                let post_journal = self.verify_optional_sidecar_statat_len(&journal_name)?;
-                if post_journal.is_some_and(|n| n > 0)
-                    || (shm_len.is_some() && (post_shm.is_none() || post_wal.is_none()))
-                    || (post_wal.is_some_and(|n| n > 0) && post_shm.is_none())
-                    || (post_wal.is_none() && post_shm.is_some())
-                    || (post_wal.is_some() && post_journal.is_some())
-                {
-                    return Err(TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    });
-                }
-                verify_sqlite_not_moved(&connection, &display)?;
 
-                if let Some(conn_path) = connection.path().filter(|p| !p.is_empty()) {
-                    let conn_meta = fs::symlink_metadata(conn_path).map_err(|_| {
+                let wal_len = self.verify_optional_sidecar_statat_len(&wal_name)?;
+                let shm_len = self.verify_optional_sidecar_statat_len(&shm_name)?;
+                let journal_len = self.verify_optional_sidecar_statat_len(&journal_name)?;
+                if attempt == 0
+                    && !(wal_len.is_some() && journal_len.is_some())
+                    && matches!(journal_len, None | Some(0))
+                    && is_incomplete_wal_shm_pair(wal_len, shm_len)
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                refuse_unrecoverable_readonly_sidecars(&display, wal_len, shm_len, journal_len)?;
+
+                let pre_path_meta = fs::symlink_metadata(&display).map_err(|source| {
+                    if source.kind() == std::io::ErrorKind::NotFound {
                         TranscriptError::SourceChangedDuringRead {
                             path: display.clone(),
                         }
-                    })?;
-                    if conn_meta.file_type().is_symlink() || !conn_meta.is_file() {
+                    } else {
+                        TranscriptError::Io {
+                            path: display.clone(),
+                            source,
+                        }
+                    }
+                })?;
+                if pre_path_meta.file_type().is_symlink() || !pre_path_meta.is_file() {
+                    return Err(TranscriptError::UnsafeSource { path: display });
+                }
+                if (pre_path_meta.dev(), pre_path_meta.ino()) != expected_id {
+                    return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                }
+
+                run_pre_sqlite_open_hook(&display);
+
+                let connection =
+                    match crowprims_store::open_readonly_wal_sqlite_with_timeout_no_retry(
+                        &display,
+                        Some(Duration::from_millis(250)),
+                    ) {
+                        Ok(conn) => conn,
+                        Err(crowprims_store::StoreError::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                        }
+                        Err(store_err)
+                            if attempt == 0
+                                && crate::fs_pinned::is_retryable_store_open_error(&store_err) =>
+                        {
+                            self.verify_chain_still_attached()?;
+                            let err_st = statat(&self.fd, db_name, AtFlags::SYMLINK_NOFOLLOW)
+                                .map_err(|e| {
+                                    if e == rustix::io::Errno::NOENT {
+                                        TranscriptError::SourceChangedDuringRead {
+                                            path: display.clone(),
+                                        }
+                                    } else {
+                                        map_rustix_leaf_err(e, &display)
+                                    }
+                                })?;
+                            if FileType::from_raw_mode(err_st.st_mode) != FileType::RegularFile {
+                                return Err(TranscriptError::UnsafeSource { path: display });
+                            }
+                            if (err_st.st_dev as u64, err_st.st_ino as u64) != expected_id {
+                                return Err(TranscriptError::SourceChangedDuringRead {
+                                    path: display,
+                                });
+                            }
+                            let ew = self.verify_optional_sidecar_statat_len(&wal_name)?;
+                            let es = self.verify_optional_sidecar_statat_len(&shm_name)?;
+                            let ej = self.verify_optional_sidecar_statat_len(&journal_name)?;
+                            if ew.is_some() && ej.is_some() {
+                                return Err(TranscriptError::UnsafeSource { path: display });
+                            }
+                            let transitioned = matches!(ej, None | Some(0))
+                                && (matches!(
+                                    store_err,
+                                    crowprims_store::StoreError::SourceChangedDuringRead { .. }
+                                ) || (shm_len.is_some() && (es.is_none() || ew.is_none()))
+                                    || (shm_len.is_none() && es.is_some())
+                                    || is_incomplete_wal_shm_pair(ew, es));
+                            if transitioned {
+                                std::thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                            return Err(TranscriptError::from(store_err));
+                        }
+                        Err(other) => return Err(TranscriptError::from(other)),
+                    };
+
+                let identity_res = (|| -> Result<(), TranscriptError> {
+                    self.verify_chain_still_attached()?;
+                    let post_st =
+                        statat(&self.fd, db_name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
+                            if err == rustix::io::Errno::NOENT {
+                                TranscriptError::SourceChangedDuringRead {
+                                    path: display.clone(),
+                                }
+                            } else {
+                                map_rustix_leaf_err(err, &display)
+                            }
+                        })?;
+                    if FileType::from_raw_mode(post_st.st_mode) != FileType::RegularFile {
                         return Err(TranscriptError::UnsafeSource {
                             path: display.clone(),
                         });
                     }
-                    if (conn_meta.dev(), conn_meta.ino()) != expected_id {
+                    if (post_st.st_dev as u64, post_st.st_ino as u64) != expected_id {
                         return Err(TranscriptError::SourceChangedDuringRead {
                             path: display.clone(),
                         });
                     }
-                }
-                Ok(())
-            })();
+                    verify_sqlite_not_moved(&connection, &display)?;
 
-            if let Err(err) = verify_res {
-                let _ = connection.execute_batch("COMMIT;");
-                drop(connection);
-                return Err(err);
+                    if let Some(conn_path) = connection.path().filter(|p| !p.is_empty()) {
+                        let conn_meta = fs::symlink_metadata(conn_path).map_err(|_| {
+                            TranscriptError::SourceChangedDuringRead {
+                                path: display.clone(),
+                            }
+                        })?;
+                        if conn_meta.file_type().is_symlink() || !conn_meta.is_file() {
+                            return Err(TranscriptError::UnsafeSource {
+                                path: display.clone(),
+                            });
+                        }
+                        if (conn_meta.dev(), conn_meta.ino()) != expected_id {
+                            return Err(TranscriptError::SourceChangedDuringRead {
+                                path: display.clone(),
+                            });
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = identity_res {
+                    let _ = connection.execute_batch("COMMIT;");
+                    drop(connection);
+                    return Err(err);
+                }
+
+                let sidecar_res = (|| -> Result<SidecarLens, TranscriptError> {
+                    let pw = self.verify_optional_sidecar_statat_len(&wal_name)?;
+                    let ps = self.verify_optional_sidecar_statat_len(&shm_name)?;
+                    let pj = self.verify_optional_sidecar_statat_len(&journal_name)?;
+                    Ok((pw, ps, pj))
+                })();
+                let (post_wal, post_shm, post_journal) = match sidecar_res {
+                    Ok(t) => t,
+                    Err(err) => {
+                        let _ = connection.execute_batch("COMMIT;");
+                        drop(connection);
+                        return Err(err);
+                    }
+                };
+                if post_wal.is_some() && post_journal.is_some() {
+                    let _ = connection.execute_batch("COMMIT;");
+                    drop(connection);
+                    return Err(TranscriptError::UnsafeSource { path: display });
+                }
+                if post_journal.is_some_and(|n| n > 0) {
+                    let _ = connection.execute_batch("COMMIT;");
+                    drop(connection);
+                    return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                }
+                let sidecar_transitioned = (shm_len.is_some()
+                    && (post_shm.is_none() || post_wal.is_none()))
+                    || (shm_len.is_none() && post_shm.is_some())
+                    || is_incomplete_wal_shm_pair(post_wal, post_shm);
+                if sidecar_transitioned {
+                    let _ = connection.execute_batch("COMMIT;");
+                    drop(connection);
+                    if attempt == 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                }
+
+                return Ok(PinnedSqliteConnection::new(connection));
             }
 
-            Ok(PinnedSqliteConnection::new(connection))
+            Err(TranscriptError::SourceChangedDuringRead { path: display })
         }
     }
 }
@@ -959,9 +1057,10 @@ mod imp {
 #[cfg(not(unix))]
 mod imp {
     use super::{
-        fs, refuse_unrecoverable_readonly_sidecars, run_post_admit_hook, validate_single_segment,
+        fs, is_incomplete_wal_shm_pair, refuse_unrecoverable_readonly_sidecars,
+        run_post_admit_hook, run_pre_sqlite_open_hook, validate_single_segment,
         verify_sqlite_not_moved, Component, DirEntryKind, Duration, File, Path, PathBuf,
-        PinnedSqliteConnection, TranscriptError,
+        PinnedSqliteConnection, SidecarLens, TranscriptError,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1327,82 +1426,162 @@ mod imp {
             let wal_display = self.path.join(format!("{db_name}-wal"));
             let shm_display = self.path.join(format!("{db_name}-shm"));
             let journal_display = self.path.join(format!("{db_name}-journal"));
-            let wal_len = stat_optional_sidecar_nofollow_len(&wal_display)?;
-            let shm_len = stat_optional_sidecar_nofollow_len(&shm_display)?;
-            let journal_len = stat_optional_sidecar_nofollow_len(&journal_display)?;
-            refuse_unrecoverable_readonly_sidecars(&display, wal_len, shm_len, journal_len)?;
 
-            let conn = crowprims_store::open_readonly_wal_sqlite_with_timeout(
-                &display,
-                Some(Duration::from_millis(250)),
-            )
-            .map_err(|err| match err {
-                crowprims_store::StoreError::Io { source, .. }
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
+            for attempt in 0..=1_u8 {
+                if attempt > 0 {
+                    self.verify_chain_unchanged()?;
+                    let retry_id = stat_regular_identity_nofollow(&display, true)?;
+                    if retry_id != pre_id {
+                        return Err(TranscriptError::SourceChangedDuringRead { path: display });
                     }
                 }
-                other => TranscriptError::from(other),
-            })?;
-            if let Err(source) =
-                conn.query_row("PRAGMA schema_version;", [], |r| r.get::<_, i64>(0))
-            {
-                let _ = conn.execute_batch("COMMIT;");
-                drop(conn);
-                return Err(TranscriptError::Sqlite {
-                    path: display,
-                    source,
-                });
-            }
 
-            let verify_res = (|| -> Result<(), TranscriptError> {
-                self.verify_chain_unchanged()?;
-                crowprims_store::reverify_regular_after_open(&display)?;
-                let post_id = stat_regular_identity_nofollow(&display, true)?;
-                if post_id != pre_id {
-                    return Err(TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    });
-                }
-                let post_wal = stat_optional_sidecar_nofollow_len(&wal_display)?;
-                let post_shm = stat_optional_sidecar_nofollow_len(&shm_display)?;
-                let post_journal = stat_optional_sidecar_nofollow_len(&journal_display)?;
-                if post_journal.is_some_and(|n| n > 0)
-                    || (shm_len.is_some() && (post_shm.is_none() || post_wal.is_none()))
-                    || (post_wal.is_some_and(|n| n > 0) && post_shm.is_none())
-                    || (post_wal.is_none() && post_shm.is_some())
-                    || (post_wal.is_some() && post_journal.is_some())
+                let wal_len = stat_optional_sidecar_nofollow_len(&wal_display)?;
+                let shm_len = stat_optional_sidecar_nofollow_len(&shm_display)?;
+                let journal_len = stat_optional_sidecar_nofollow_len(&journal_display)?;
+                if attempt == 0
+                    && !(wal_len.is_some() && journal_len.is_some())
+                    && matches!(journal_len, None | Some(0))
+                    && is_incomplete_wal_shm_pair(wal_len, shm_len)
                 {
-                    return Err(TranscriptError::SourceChangedDuringRead {
-                        path: display.clone(),
-                    });
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
-                if let Some(conn_path) = conn.path().filter(|p| !p.is_empty()) {
-                    let conn_id = stat_regular_identity_nofollow(Path::new(conn_path), true)?;
-                    if conn_id != pre_id {
+                refuse_unrecoverable_readonly_sidecars(&display, wal_len, shm_len, journal_len)?;
+
+                run_pre_sqlite_open_hook(&display);
+
+                let conn = match crowprims_store::open_readonly_wal_sqlite_with_timeout_no_retry(
+                    &display,
+                    Some(Duration::from_millis(250)),
+                ) {
+                    Ok(c) => c,
+                    Err(crowprims_store::StoreError::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                    }
+                    Err(store_err)
+                        if attempt == 0
+                            && crate::fs_pinned::is_retryable_store_open_error(&store_err) =>
+                    {
+                        self.verify_chain_unchanged()?;
+                        let err_id = stat_regular_identity_nofollow(&display, true)?;
+                        if err_id != pre_id {
+                            return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                        }
+                        let ew = stat_optional_sidecar_nofollow_len(&wal_display)?;
+                        let es = stat_optional_sidecar_nofollow_len(&shm_display)?;
+                        let ej = stat_optional_sidecar_nofollow_len(&journal_display)?;
+                        if ew.is_some() && ej.is_some() {
+                            return Err(TranscriptError::UnsafeSource { path: display });
+                        }
+                        let transitioned = matches!(ej, None | Some(0))
+                            && (matches!(
+                                store_err,
+                                crowprims_store::StoreError::SourceChangedDuringRead { .. }
+                            ) || (shm_len.is_some() && (es.is_none() || ew.is_none()))
+                                || (shm_len.is_none() && es.is_some())
+                                || is_incomplete_wal_shm_pair(ew, es));
+                        if transitioned {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
+                        return Err(TranscriptError::from(store_err));
+                    }
+                    Err(other) => return Err(TranscriptError::from(other)),
+                };
+
+                let identity_res = (|| -> Result<(), TranscriptError> {
+                    self.verify_chain_unchanged()?;
+                    crowprims_store::reverify_regular_after_open(&display)?;
+                    let post_id = stat_regular_identity_nofollow(&display, true)?;
+                    if post_id != pre_id {
                         return Err(TranscriptError::SourceChangedDuringRead {
                             path: display.clone(),
                         });
                     }
+                    if let Some(conn_path) = conn.path().filter(|p| !p.is_empty()) {
+                        let conn_id = stat_regular_identity_nofollow(Path::new(conn_path), true)?;
+                        if conn_id != pre_id {
+                            return Err(TranscriptError::SourceChangedDuringRead {
+                                path: display.clone(),
+                            });
+                        }
+                    }
+                    verify_sqlite_not_moved(&conn, &display)?;
+                    Ok(())
+                })();
+                if let Err(err) = identity_res {
+                    let _ = conn.execute_batch("COMMIT;");
+                    drop(conn);
+                    return Err(err);
                 }
-                verify_sqlite_not_moved(&conn, &display)?;
-                Ok(())
-            })();
 
-            if let Err(err) = verify_res {
-                let _ = conn.execute_batch("COMMIT;");
-                drop(conn);
-                return Err(err);
+                let sidecar_res = (|| -> Result<SidecarLens, TranscriptError> {
+                    let pw = stat_optional_sidecar_nofollow_len(&wal_display)?;
+                    let ps = stat_optional_sidecar_nofollow_len(&shm_display)?;
+                    let pj = stat_optional_sidecar_nofollow_len(&journal_display)?;
+                    Ok((pw, ps, pj))
+                })();
+                let (post_wal, post_shm, post_journal) = match sidecar_res {
+                    Ok(t) => t,
+                    Err(err) => {
+                        let _ = conn.execute_batch("COMMIT;");
+                        drop(conn);
+                        return Err(err);
+                    }
+                };
+                if post_wal.is_some() && post_journal.is_some() {
+                    let _ = conn.execute_batch("COMMIT;");
+                    drop(conn);
+                    return Err(TranscriptError::UnsafeSource { path: display });
+                }
+                if post_journal.is_some_and(|n| n > 0) {
+                    let _ = conn.execute_batch("COMMIT;");
+                    drop(conn);
+                    return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                }
+                let sidecar_transitioned = (shm_len.is_some()
+                    && (post_shm.is_none() || post_wal.is_none()))
+                    || (shm_len.is_none() && post_shm.is_some())
+                    || is_incomplete_wal_shm_pair(post_wal, post_shm);
+                if sidecar_transitioned {
+                    let _ = conn.execute_batch("COMMIT;");
+                    drop(conn);
+                    if attempt == 0 {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    return Err(TranscriptError::SourceChangedDuringRead { path: display });
+                }
+
+                return Ok(PinnedSqliteConnection::new(conn));
             }
 
-            Ok(PinnedSqliteConnection::new(conn))
+            Err(TranscriptError::SourceChangedDuringRead { path: display })
         }
     }
 }
 
 pub(crate) use imp::AdmittedDir;
+
+fn is_retryable_store_open_error(store_err: &crowprims_store::StoreError) -> bool {
+    match store_err {
+        crowprims_store::StoreError::SourceChangedDuringRead { .. } => true,
+        crowprims_store::StoreError::Sqlite { source, .. } => matches!(
+            source,
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.extended_code != 1550
+                    && matches!(
+                        err.code,
+                        rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::ReadOnly
+                    )
+        ),
+        crowprims_store::StoreError::UnsafeSource { .. }
+        | crowprims_store::StoreError::Io { .. } => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1722,5 +1901,34 @@ mod tests {
         );
         // Drop must disarm progress_handler and COMMIT cleanly without panicking.
         drop(conn);
+    }
+
+    #[test]
+    fn retryable_store_open_error_includes_stage1_stage2_source_changed_and_excludes_symlinks() {
+        let p = PathBuf::from("summaries.db");
+        assert!(is_retryable_store_open_error(
+            &crowprims_store::StoreError::SourceChangedDuringRead { path: p.clone() }
+        ));
+        assert!(is_retryable_store_open_error(
+            &crowprims_store::StoreError::Sqlite {
+                path: p.clone(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                    None,
+                ),
+            }
+        ));
+        assert!(!is_retryable_store_open_error(
+            &crowprims_store::StoreError::Sqlite {
+                path: p.clone(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(1550), // SQLITE_CANTOPEN_SYMLINK
+                    None,
+                ),
+            }
+        ));
+        assert!(!is_retryable_store_open_error(
+            &crowprims_store::StoreError::UnsafeSource { path: p }
+        ));
     }
 }
