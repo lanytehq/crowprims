@@ -3,11 +3,14 @@ name = "crowprims-transcripts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish.workspace = true
+publish = true
+documentation = "https://docs.rs/crowprims-transcripts"
+readme = "README.md"
+exclude = ["tests/"]
 description = "Opt-in, stateless, read-only session transcript pagination and text search"
 
 [dependencies]

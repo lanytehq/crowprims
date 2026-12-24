@@ -25,6 +25,14 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  { name = "serde_json_canonicalizer" },
+  { name = "serde_yaml" },
+  { name = "serde_yaml_ng" },
+  { name = "serde_yml" },
+  { name = "unsafe-libyaml" },
+]
 
 [sources]
 unknown-registry = "deny"

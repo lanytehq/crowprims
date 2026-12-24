@@ -7,8 +7,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish.workspace = true
-description = "Internal content-free, read-only filesystem and SQLite admission primitives for crowprims"
+publish = true
+documentation = "https://docs.rs/crowprims-store"
+readme = "README.md"
+description = "Internal content-free, read-only filesystem and SQLite admission primitives for crowprims crates (not a standalone stability surface)"
 
 [dependencies]
 libc.workspace = true

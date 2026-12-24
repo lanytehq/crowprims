@@ -1,0 +1,72 @@
+crowprims
+Copyright 2026 3 Leaps, LLC
+
+This project is dual-licensed under the MIT License (see LICENSE-MIT) or the
+Apache License, Version 2.0 (see LICENSE-APACHE), at your option.
+
+Subject to 3 Leaps OSS policies: https://github.com/3leaps/oss-policies
+
+## Project Name and Trademark Notice
+
+"crowprims", "Lanyte", and "LanyteHQ" are project names of 3 Leaps, LLC, used
+to identify official implementations.
+"3 Leaps®" is a registered trademark of 3 Leaps, LLC, a North Carolina LLC.
+"Lanyte™" and "LanyteHQ™" are trademarks of 3 Leaps, LLC.
+
+While code and documentation are open under the MIT or Apache-2.0 License,
+usage of these project names, trademarks, and associated marks is reserved for
+official implementations to prevent confusion and benefit the ecosystem. Use of
+these names or marks in derivative works does not imply endorsement by
+3 Leaps, LLC.
+
+For the benefit of the community, please rename derivative projects to avoid
+using "3leaps", "lanyte", "lanytehq", or "crowprims" in repository, package, or
+product names that are not official 3 Leaps projects.
+
+For questions regarding project name or trademark usage, contact legal@3leaps.net.
+
+## Third-Party Notices
+
+`crates/crowprims-transcripts/data/CaseFolding-18.0.0.txt` (Unicode Character
+Database 18.0.0) and the `icu_normalizer` / `icu_normalizer_data` crates are
+distributed under the Unicode License v3 (`SPDX-License-Identifier: Unicode-3.0`):
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.

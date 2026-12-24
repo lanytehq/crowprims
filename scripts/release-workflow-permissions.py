@@ -7,35 +7,44 @@ scalars cannot hide anything), with shell continuations joined and comment
 lines removed before commands are matched. Usage:
   release-workflow-permissions.py check FILE
   release-workflow-permissions.py mutations FILE   (each mutation must fail)
-FILE is the reviewed release workflow (release.yml, by file name); any other
-file is refused. YAML is read by the yamlprims CLI (CROWPRIMS_YAMLPRIMS_BIN)
-through scripts/yaml_json.py; check_data() applies the same rules to an
-already parsed workflow, which the structural mutation controls use.
+FILE is one of the reviewed workflows in PROFILES (release.yml or
+crates-verify.yml, by file name); any other file is refused. YAML is read by
+the yamlprims CLI (CROWPRIMS_YAMLPRIMS_BIN) through scripts/yaml_json.py;
+check_data() applies the same rules to an already parsed workflow, which the
+structural mutation controls use.
 """
 
 import os
 import sys
 
 # Import the standard library only: never a module from this script's
-# directory or the working directory. The YAML helper is loaded by its path.
+# directory or the working directory. The YAML helper is compiled from its
+# source bytes so an untracked __pycache__ .pyc can never execute.
 _here = os.path.dirname(os.path.abspath(__file__))
 _untrusted = {os.path.realpath(p) for p in (_here, os.getcwd())}
 sys.path[:] = [p for p in sys.path if p not in ("", ".") and os.path.realpath(p) not in _untrusted]
 sys.dont_write_bytecode = True
 import copy  # noqa: E402
-import importlib.util  # noqa: E402
 import re  # noqa: E402
+import types  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location("crowprims_yaml_json", os.path.join(_here, "yaml_json.py"))
-yaml_json = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(yaml_json)
+
+def _load_reader():
+    path = os.path.join(_here, "yaml_json.py")
+    with open(path, "rb") as handle:
+        source = handle.read()
+    module = types.ModuleType("crowprims_yaml_json")
+    module.__file__ = path
+    exec(compile(source, path, "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
+yaml_json = _load_reader()
 
 ACTIONS = {"actions/checkout", "actions/upload-artifact", "dtolnay/rust-toolchain"}
 RUNNERS = {"ubuntu-24.04", "macos-15", "windows-2025", "ubuntu-latest-arm64-s", "windows-latest-arm64-s"}
 SBOM_IMAGE = "ghcr.io/fulmenhq/sbom-tools@sha256:954267f9aca809b89af42bb97471a3c4d7b93c385c5625829b244b17b252fbde"
-# The command-line archive matrix the build-cli job must list, row for row.
 PLATFORMS_FILE = os.path.join(_here, "..", "config", "release", "binary-platforms.txt")
-# Each must be the start of an executable line in the verify job.
 MANDATORY = (
     '(cd "$tool_dir" && sha256sum --check "$GITHUB_WORKSPACE/config/release/decernor-ci-sha256.txt")',
     "./scripts/release-restore-tag-ref.sh",
@@ -43,18 +52,14 @@ MANDATORY = (
     "./scripts/verify-pinned-tag.sh",
     "python3 -I scripts/release-source-check.py",
 )
-# The release workflow needs no GitHub CLI at all (tags come from git, the
-# checker from a pinned download), so any gh invocation is refused rather
-# than enumerating which of its subcommands write.
 FORBIDDEN_COMMANDS = re.compile(
-    # gh as a command however it is spelled: a path, a leading backslash, or
-    # quoted (/usr/bin/gh, \gh, $'gh', "gh").
     r"(?i)(^|[\s;&|(`$=])[\\$'\"]*(?:[^\s;&|()`'\"]*/)?['\"]?gh['\"]?(\s|$)"
     r"|\bcargo\b[^\n]*\bpublish\b"
     r"|api/v1/crates|uploads\.github\.com|api\.github\.com/repos/[^\s\"']*/releases"
 )
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 UPLOAD_ARTIFACT_ACTION = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+RUST_TOOLCHAIN_ACTION = "dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772"
 
 VERIFY_OUTPUTS = {
     "version": "${{ steps.identity.outputs.version }}",
@@ -62,14 +67,12 @@ VERIFY_OUTPUTS = {
     "commit": "${{ steps.identity.outputs.commit }}",
 }
 
-# What the reviewed workflow must contain beyond the shared rules: its trigger
-# definition, workflow-level env, container images, artifact boundary, verify
-# job outputs, and the complete ordered step structure of the verify job.
 PROFILES = {
     "release.yml": {
         "trigger": {"push": {"tags": ["v*"]}},
         "workflow_env": {"CARGO_TERM_COLOR": "always", "RUST_TOOLCHAIN": "1.89.0"},
         "verify_outputs": VERIFY_OUTPUTS,
+        "require_build_cli": True,
         "images": [SBOM_IMAGE],
         "boundary": "release-identity.json",
         "verify_steps": [
@@ -129,14 +132,309 @@ PROFILES = {
                 "env": None,
             },
         ],
+        "jobs": {
+            "build-cli": [
+                {
+                    "uses": CHECKOUT_ACTION,
+                    "with": {
+                        "persist-credentials": False,
+                        "ref": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "env": None,
+                },
+                {
+                    "env": {
+                        "GITHUB_TOKEN": "${{ github.token }}",
+                        "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                        "CROWPRIMS_EXPECTED_TAG_OBJECT": "${{ needs.verify.outputs.object }}",
+                        "EXPECTED_COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "./scripts/release-restore-tag-ref.sh",
+                        'test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"',
+                    ],
+                },
+                {
+                    "uses": RUST_TOOLCHAIN_ACTION,
+                    "with": {"toolchain": "${{ env.RUST_TOOLCHAIN }}"},
+                    "env": None,
+                },
+                {
+                    "env": {"TARGET": "${{ matrix.target }}"},
+                    "run": [
+                        "set -euo pipefail",
+                        "host=$(rustc -vV | awk '/^host:/{print $2}')",
+                        'test "$host" = "$TARGET"',
+                    ],
+                },
+                {
+                    "env": {"TARGET": "${{ matrix.target }}"},
+                    "run": [
+                        'cargo build --release --locked --target "$TARGET" -p crowprims-cli',
+                    ],
+                },
+                {
+                    "env": {
+                        "TARGET": "${{ matrix.target }}",
+                        "VERSION": "${{ needs.verify.outputs.version }}",
+                        "SUFFIX": "${{ matrix.artifact_suffix }}",
+                        "ARCHIVE": "${{ matrix.archive }}",
+                    },
+                    "run": [
+                        "set -euo pipefail",
+                        "mkdir -p dist/cli",
+                        "cp LICENSE-MIT LICENSE-APACHE NOTICE dist/cli/",
+                        'if [ "$ARCHIVE" = "zip" ]; then',
+                        'cp "target/$TARGET/release/crowprims.exe" dist/cli/crowprims.exe',
+                        'powershell.exe -NoProfile -Command "Compress-Archive -Path dist/cli/* -DestinationPath crowprims-${VERSION}-${SUFFIX}.zip"',
+                        "else",
+                        'cp "target/$TARGET/release/crowprims" dist/cli/crowprims',
+                        'COPYFILE_DISABLE=1 tar -czf "crowprims-${VERSION}-${SUFFIX}.tar.gz" -C dist/cli .',
+                        "fi",
+                    ],
+                },
+                {
+                    "uses": UPLOAD_ARTIFACT_ACTION,
+                    "with": {
+                        "name": "cli-${{ matrix.artifact_suffix }}",
+                        "if-no-files-found": "error",
+                        "retention-days": 30,
+                        "path": "crowprims-${{ needs.verify.outputs.version }}-${{ matrix.artifact_suffix }}.${{ matrix.archive }}",
+                    },
+                    "env": None,
+                },
+            ],
+            "source": [
+                {
+                    "uses": CHECKOUT_ACTION,
+                    "with": {
+                        "persist-credentials": False,
+                        "ref": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "env": None,
+                },
+                {
+                    "env": {
+                        "GITHUB_TOKEN": "${{ github.token }}",
+                        "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                        "CROWPRIMS_EXPECTED_TAG_OBJECT": "${{ needs.verify.outputs.object }}",
+                        "EXPECTED_COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "./scripts/release-restore-tag-ref.sh",
+                        'test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"',
+                    ],
+                },
+                {
+                    "env": {
+                        "VERSION": "${{ needs.verify.outputs.version }}",
+                        "COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "set -euo pipefail",
+                        "git --version",
+                        'git archive --format=tar.gz --prefix="crowprims-${VERSION}/" -o "crowprims-${VERSION}-src.tar.gz" "$COMMIT"',
+                    ],
+                },
+                {
+                    "uses": UPLOAD_ARTIFACT_ACTION,
+                    "with": {
+                        "name": "source",
+                        "if-no-files-found": "error",
+                        "retention-days": 30,
+                        "path": "crowprims-${{ needs.verify.outputs.version }}-src.tar.gz",
+                    },
+                    "env": None,
+                },
+            ],
+            "crate-check": [
+                {
+                    "uses": CHECKOUT_ACTION,
+                    "with": {
+                        "persist-credentials": False,
+                        "ref": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "env": None,
+                },
+                {
+                    "env": {
+                        "GITHUB_TOKEN": "${{ github.token }}",
+                        "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                        "CROWPRIMS_EXPECTED_TAG_OBJECT": "${{ needs.verify.outputs.object }}",
+                        "EXPECTED_COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "set -euo pipefail",
+                        "./scripts/release-restore-tag-ref.sh",
+                        'test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"',
+                    ],
+                },
+                {
+                    "uses": RUST_TOOLCHAIN_ACTION,
+                    "with": {"toolchain": "${{ env.RUST_TOOLCHAIN }}"},
+                    "env": None,
+                },
+                {
+                    "env": {"CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}"},
+                    "run": [
+                        'scripts/ci-crate-verify.sh crowprims-store "$RUNNER_TEMP/crate-crowprims-store"',
+                    ],
+                },
+                {
+                    "uses": UPLOAD_ARTIFACT_ACTION,
+                    "with": {
+                        "name": "crate-crowprims-store",
+                        "if-no-files-found": "error",
+                        "retention-days": 30,
+                        "path": "${{ runner.temp }}/crate-crowprims-store/",
+                    },
+                    "env": None,
+                },
+                {
+                    "env": {"CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}"},
+                    "run": [
+                        'scripts/ci-crate-verify.sh crowprims-controllers "$RUNNER_TEMP/crate-crowprims-controllers"',
+                    ],
+                },
+                {
+                    "uses": UPLOAD_ARTIFACT_ACTION,
+                    "with": {
+                        "name": "crate-crowprims-controllers",
+                        "if-no-files-found": "error",
+                        "retention-days": 30,
+                        "path": "${{ runner.temp }}/crate-crowprims-controllers/",
+                    },
+                    "env": None,
+                },
+            ],
+            "sbom": [
+                {
+                    "uses": CHECKOUT_ACTION,
+                    "with": {
+                        "persist-credentials": False,
+                        "ref": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "env": None,
+                },
+                {
+                    "env": {
+                        "GITHUB_TOKEN": "${{ github.token }}",
+                        "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                        "CROWPRIMS_EXPECTED_TAG_OBJECT": "${{ needs.verify.outputs.object }}",
+                        "EXPECTED_COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "./scripts/release-restore-tag-ref.sh",
+                        'test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"',
+                    ],
+                },
+                {
+                    "env": {
+                        "VERSION": "${{ needs.verify.outputs.version }}",
+                        "COMMIT": "${{ needs.verify.outputs.commit }}",
+                    },
+                    "run": [
+                        "set -euo pipefail",
+                        "syft dir:. -o cyclonedx-json > sbom-raw.json",
+                        'lock="$(sha256sum Cargo.lock | cut -c1-64)"',
+                        'jq --arg lock "$lock" --arg commit "$COMMIT"   \'.metadata.properties = ((.metadata.properties // []) + [{name: "crowprims:cargo-lock-sha256", value: $lock}, {name: "crowprims:source-commit", value: $commit}])\'   sbom-raw.json > "sbom-${VERSION}.cdx.json"',
+                    ],
+                },
+                {
+                    "uses": UPLOAD_ARTIFACT_ACTION,
+                    "with": {
+                        "name": "sbom",
+                        "if-no-files-found": "error",
+                        "retention-days": 30,
+                        "path": "sbom-${{ needs.verify.outputs.version }}.cdx.json",
+                    },
+                    "env": None,
+                },
+            ],
+        },
+    },
+    "crates-verify.yml": {
+        "trigger": {
+            "workflow_dispatch": {
+                "inputs": {
+                    "crate": {
+                        "description": "Crate to verify (a dependent entry of config/release/publishable-crates.txt)",
+                        "required": True,
+                    }
+                }
+            }
+        },
+        "workflow_env": {"CARGO_TERM_COLOR": "always", "RUST_TOOLCHAIN": "1.89.0"},
+        "verify_outputs": None,
+        "require_build_cli": False,
+        "images": [],
+        "boundary": "scripts/ci-crate-verify.sh",
+        "jobs": {},
+        "verify_steps": [
+            {
+                "uses": CHECKOUT_ACTION,
+                "with": {"persist-credentials": False, "fetch-depth": 0},
+                "env": None,
+            },
+            {
+                "env": None,
+                "run": [
+                    "set -euo pipefail",
+                    "scripts/ci-install-yamlprims.sh python3",
+                    'tool_dir="$(mktemp -d "$RUNNER_TEMP/decernor.XXXXXX")"',
+                    'name="$(awk \'{print $2}\' config/release/decernor-ci-sha256.txt)"',
+                    'version="${name#decernor_}"',
+                    'version="${version%%_*}"',
+                    'curl --proto \'=https\' --tlsv1.2 --fail --silent --show-error --location --retry 3   "https://github.com/3leaps/decernor/releases/download/v${version}/${name}"   --output "$tool_dir/$name"',
+                    '(cd "$tool_dir" && sha256sum --check "$GITHUB_WORKSPACE/config/release/decernor-ci-sha256.txt")',
+                    'tar -xzf "$tool_dir/$name" -C "$tool_dir" decernor',
+                    'echo "CROWPRIMS_DECERNOR_BIN=$tool_dir/decernor" >> "$GITHUB_ENV"',
+                ],
+            },
+            {
+                "env": {
+                    "GITHUB_TOKEN": "${{ github.token }}",
+                    "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                },
+                "run": [
+                    "set -euo pipefail",
+                    '[[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "dispatch with --ref vX.Y.Z" >&2; exit 1; }',
+                    "./scripts/release-restore-tag-ref.sh",
+                    "source scripts/release-decernor.sh",
+                    "resolve_release_decernor",
+                    "export RELEASE_DECERNOR_BIN",
+                    "./scripts/release-validate-pin.sh",
+                    "./scripts/verify-pinned-tag.sh",
+                    'python3 -I scripts/release-source-check.py "$(git rev-parse "refs/tags/$CROWPRIMS_RELEASE_TAG^{commit}")"',
+                ],
+            },
+            {
+                "uses": RUST_TOOLCHAIN_ACTION,
+                "with": {"toolchain": "${{ env.RUST_TOOLCHAIN }}"},
+                "env": None,
+            },
+            {
+                "env": {
+                    "CROWPRIMS_RELEASE_TAG": "${{ github.ref_name }}",
+                    "CRATE": "${{ inputs.crate }}",
+                },
+                "run": ['scripts/ci-crate-verify.sh "$CRATE" "$RUNNER_TEMP/crate-verification"'],
+            },
+            {
+                "uses": UPLOAD_ARTIFACT_ACTION,
+                "with": {
+                    "name": "crate-${{ inputs.crate }}",
+                    "if-no-files-found": "error",
+                    "retention-days": 30,
+                    "path": "${{ runner.temp }}/crate-verification/",
+                },
+                "env": None,
+            },
+        ],
     },
 }
 SECRET = re.compile(r"(?i)\bsecrets\b|CARGO_REGISTRY_TOKEN")
-# Quotes, backslashes and expansion characters removed, so d'o'cker, \docker
-# and /usr/bin/docker all read as docker.
 RUNTIME = re.compile(r"(?i)docker|podman|nerdctl|ctr\b|buildah|containerd|runc\b")
-# No step starts a container; the SBOM job's container is declared at job level
-# and pinned by digest.
 CONTAINER_REASON = "a container may not start from a step"
 
 
@@ -160,6 +458,7 @@ def has_forbidden_control_char(text):
 ALLOWED_STEP_ENV_ITEMS = frozenset(
     {
         ("ARCHIVE", "${{ matrix.archive }}"),
+        ("CRATE", "${{ inputs.crate }}"),
         ("CROWPRIMS_EXPECTED_TAG_OBJECT", "${{ needs.verify.outputs.object }}"),
         ("CROWPRIMS_RELEASE_TAG", "${{ github.ref_name }}"),
         ("COMMIT", "${{ needs.verify.outputs.commit }}"),
@@ -189,7 +488,6 @@ def platforms():
 
 def shell_code(run):
     text = str(run)
-    # Backstop: check_data's whole-workflow scan refuses these first.
     if has_forbidden_control_char(text):
         fail("non-LF control or line-separator character in run step")
     if "${{" in text:
@@ -218,7 +516,6 @@ def stripped_run_lines(run):
 
 
 def canonical_step(step, job_name):
-    # Backstop: check_data refuses a non-mapping step first ("malformed step").
     if not isinstance(step, dict):
         fail(f"{job_name}: step is not a mapping")
     if not set(step).issubset({"name", "id", "uses", "with", "env", "run", "shell"}):
@@ -264,7 +561,6 @@ def check_data(data, profile):
         fail("workflow has unreviewed top-level keys")
     if data.get("permissions") != {"contents": "read"}:
         fail("workflow permissions must be exactly contents: read")
-    # Backstop: the top-level key set above refuses defaults first.
     if "defaults" in data:
         fail("workflow-level defaults are not reviewed")
     if data.get("env") != profile["workflow_env"]:
@@ -370,27 +666,31 @@ def check_data(data, profile):
                     fail(CONTAINER_REASON)
         if checkout_count != 1:
             fail(f"{name}: job must have exactly one checkout step")
-    # The command-line archives are built for exactly the committed platform
-    # matrix, so release staging and the workflow cannot disagree.
-    build = jobs.get("build-cli")
-    if not isinstance(build, dict):
-        fail("build-cli: the command-line build job is missing")
-    include = ((build.get("strategy") or {}).get("matrix") or {}).get("include") or []
-    rows = [
-        (entry.get("artifact_suffix"), entry.get("target"), entry.get("archive"))
-        for entry in include
-        if isinstance(entry, dict) and set(entry) == {"runner", "target", "artifact_suffix", "archive"}
-    ]
-    if len(rows) != len(include) or rows != platforms():
-        fail("build-cli: matrix differs from config/release/binary-platforms.txt")
+    if profile["require_build_cli"]:
+        build = jobs.get("build-cli")
+        if not isinstance(build, dict):
+            fail("build-cli: the command-line build job is missing")
+        include = ((build.get("strategy") or {}).get("matrix") or {}).get("include") or []
+        rows = [
+            (entry.get("artifact_suffix"), entry.get("target"), entry.get("archive"))
+            for entry in include
+            if isinstance(entry, dict) and set(entry) == {"runner", "target", "artifact_suffix", "archive"}
+        ]
+        if len(rows) != len(include) or rows != platforms():
+            fail("build-cli: matrix differs from config/release/binary-platforms.txt")
     if images != profile["images"]:
         fail("unreviewed container image")
+    expected_non_verify = set(profile["jobs"])
+    actual_non_verify = {k for k in jobs if k != "verify"}
+    if actual_non_verify != expected_non_verify:
+        fail("workflow jobs differ from reviewed profile")
+    for job_name, expected_steps in profile["jobs"].items():
+        actual_steps = [canonical_step(s, job_name) for s in (jobs[job_name].get("steps") or [])]
+        if actual_steps != expected_steps:
+            fail(f"{job_name}: steps differ from reviewed profile")
     actual_verify_steps = [canonical_step(s, "verify") for s in (jobs["verify"].get("steps") or [])]
     if actual_verify_steps != profile["verify_steps"]:
         fail("verify: verification steps differ from reviewed profile")
-    # Backstops: the exact verify-step comparison above refuses any change
-    # these rules can see, while the reviewed profile carries the commands and
-    # the boundary.
     code = "\n".join(shell_code(s.get("run", "")) for s in jobs["verify"].get("steps") or [] if isinstance(s, dict))
     for command in MANDATORY:
         if not re.search(r"(?m)^\s*" + re.escape(command), code):
@@ -399,7 +699,7 @@ def check_data(data, profile):
         fail("missing artifact boundary")
 
 
-def mutations(text):
+def mutations(text, name):
     """Each entry changes the workflow in a way check() must refuse."""
     def sub(old, new):
         if old not in text:
@@ -409,7 +709,7 @@ def mutations(text):
     run = "          set -euo pipefail\n"
     checkout = "      - name: Checkout\n"
     first_runs_on = "    runs-on: ubuntu-24.04\n"
-    return [
+    cases = [
         sub("permissions:\n  contents: read", "permissions:\n  contents: write"),
         sub("permissions:\n  contents: read", "permissions: write-all"),
         sub("permissions:\n  contents: read", "permissions: read-all"),
@@ -419,7 +719,6 @@ def mutations(text):
         sub(first_runs_on, first_runs_on + "    permissions: {contents: read, packages: write}\n"),
         sub(first_runs_on, "    runs-on: ubuntu-latest\n"),
         sub(first_runs_on, "    runs-on: ${{ 'ubuntu-latest' }}\n"),
-        sub("runner: macos-15", "runner: macos-latest"),
         sub(checkout, "      - uses: unknown-org/action@main\n" + checkout),
         sub(checkout, "      - {uses: actions/checkout@v4}\n" + checkout),
         sub(checkout, "      - uses: softprops/action-gh-release@v2\n" + checkout),
@@ -439,10 +738,6 @@ def mutations(text):
         sub("          ./scripts/verify-pinned-tag.sh\n", "          ./scripts/other.sh\n"),
         sub("          ./scripts/release-validate-pin.sh\n", "          echo ./scripts/release-validate-pin.sh\n"),
         sub("          python3 -I scripts/release-source-check.py", "          : python3 -I scripts/release-source-check.py"),
-        sub("    needs: verify\n", ""),
-        sub("sbom-tools@sha256:954267", "sbom-tools@sha256:000000"),
-        sub(SBOM_IMAGE, "ghcr.io/fulmenhq/sbom-tools:latest"),
-        # No step starts a container, in any spelling.
         sub(run, run + "          docker exec x sh\n"),
         sub(run, run + "          /usr/bin/docker pull ghcr.io/example/builder:latest\n"),
         sub(run, run + "          /usr/bin/docker run --rm docker.io/evil/builder:latest\n"),
@@ -451,7 +746,6 @@ def mutations(text):
         sub(run, run + "          podman run --rm alpine\n"),
         sub(run, run + "          \"$(command -v docker)\" run --rm alpine\n"),
         sub(checkout, "      - run: /usr/bin/docker run alpine\n" + checkout),
-        # Decoded escapes, flow-style container, other gh writes.
         sub(first_runs_on, first_runs_on + '    env:\n      "CARGO_REGISTRY_TO\\u004bEN": "${{ secrets[\'X\'] }}"\n'),
         sub(run, run + '          "cargo\\u0020publish --no-verify -p crowprims-cli"\n'.replace("\\u0020", " ").replace('"', "")),
         sub(checkout, '      - run: "cargo\\u0020publish --no-verify -p crowprims-cli"\n' + checkout),
@@ -464,37 +758,51 @@ def mutations(text):
         sub(run, run + "          \\gh release create v1\n"),
         sub(run, run + "          $'gh' release create v1\n"),
         sub(run, run + "          GH_TOKEN=x /usr/bin/gh release create v1\n"),
-        # Step conditions, ignored failures, heredocs, secrets, services.
         sub(checkout, "      - if: false\n        run: true\n" + checkout),
         sub("          ./scripts/verify-pinned-tag.sh\n", "          ./scripts/verify-pinned-tag.sh || true\n"),
         sub(run, run + "          cat <<'EOF'\n          ./scripts/verify-pinned-tag.sh\n          EOF\n"),
         sub(run, run + "          echo '${{ toJSON(secrets) }}'\n"),
         sub(first_runs_on, first_runs_on + "    services:\n      db:\n        image: postgres:latest\n"),
         sub(first_runs_on, first_runs_on + "    continue-on-error: true\n"),
-        sub("      matrix:\n        include:\n", "      matrix:\n        os: [self-hosted]\n        include:\n"),
         sub(run, run + "          set +e\n"),
-        # The build matrix is exactly the committed platform list: a row
-        # dropped, renamed, retargeted or repackaged is refused.
-        sub("          - runner: windows-latest-arm64-s\n            target: aarch64-pc-windows-msvc\n            artifact_suffix: windows-arm64\n            archive: zip\n", ""),
-        sub("artifact_suffix: linux-arm64", "artifact_suffix: linux-arm64-musl"),
-        sub("target: aarch64-apple-darwin", "target: x86_64-apple-darwin"),
-        sub("            artifact_suffix: windows-amd64\n            archive: zip\n", "            artifact_suffix: windows-amd64\n            archive: tar.gz\n"),
-        sub("            archive: zip\n", "            archive: zip\n            extra: x\n"),
-        # The release runs on the reviewed toolchain only.
         sub("  RUST_TOOLCHAIN: 1.89.0\n", "  RUST_TOOLCHAIN: stable\n"),
-        # A job-level environment or condition is not reviewed.
-        sub("  build-cli:\n", "  build-cli:\n    environment: release\n"),
-        sub("  build-cli:\n", "  build-cli:\n    if: always()\n"),
     ]
+    if name == "release.yml":
+        cases.extend(
+            [
+                sub("runner: macos-15", "runner: macos-latest"),
+                sub("    needs: verify\n", ""),
+                sub("sbom-tools@sha256:954267", "sbom-tools@sha256:000000"),
+                sub(SBOM_IMAGE, "ghcr.io/fulmenhq/sbom-tools:latest"),
+                sub("      matrix:\n        include:\n", "      matrix:\n        os: [self-hosted]\n        include:\n"),
+                sub("          - runner: windows-latest-arm64-s\n            target: aarch64-pc-windows-msvc\n            artifact_suffix: windows-arm64\n            archive: zip\n", ""),
+                sub("artifact_suffix: linux-arm64", "artifact_suffix: linux-arm64-musl"),
+                sub("target: aarch64-apple-darwin", "target: x86_64-apple-darwin"),
+                sub("            artifact_suffix: windows-amd64\n            archive: zip\n", "            artifact_suffix: windows-amd64\n            archive: tar.gz\n"),
+                sub("            archive: zip\n", "            archive: zip\n            extra: x\n"),
+                sub("  build-cli:\n", "  build-cli:\n    environment: release\n"),
+                sub("  build-cli:\n", "  build-cli:\n    if: always()\n"),
+                sub('        run: scripts/ci-crate-verify.sh crowprims-store "$RUNNER_TEMP/crate-crowprims-store"\n',
+                    '        run: scripts/ci-crate-verify.sh crowprims-cli "$RUNNER_TEMP/crate-crowprims-store"\n'),
+                sub('        run: scripts/ci-crate-verify.sh crowprims-controllers "$RUNNER_TEMP/crate-crowprims-controllers"\n',
+                    '        run: echo skip\n'),
+            ]
+        )
+    elif name == "crates-verify.yml":
+        cases.extend(
+            [
+                sub('          [[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "dispatch with --ref vX.Y.Z" >&2; exit 1; }\n', ""),
+                sub('        run: scripts/ci-crate-verify.sh "$CRATE" "$RUNNER_TEMP/crate-verification"\n',
+                    '        run: echo "$CRATE"\n'),
+                sub("  verify:\n", "  verify:\n    environment: release\n"),
+            ]
+        )
+    return cases
 
 
 def rule_mutations(parsed, name):
-    """One structural mutation per policy rule, each bound to that rule's
-    reason, so that removing a rule fails a control even when a later rule
-    (such as the exact verify-step comparison) would still refuse the
-    workflow. Rules that cannot fire while an earlier rule guards the same
-    input have no control here; they are marked where they are defined."""
     cases = []
+    profile = PROFILES[name]
 
     def case(reason, edit):
         doc = copy.deepcopy(parsed)
@@ -538,9 +846,10 @@ def rule_mutations(parsed, name):
     case("workflow release creation or publication", lambda doc: append_run(doc, "gh release create v1\n"))
     case(CONTAINER_REASON, lambda doc: steps(doc)[0].update({"name": "docker run x"}))
     case(CONTAINER_REASON, lambda doc: append_run(doc, "docker run --rm alpine\n"))
-    case("build-cli: matrix differs from config/release/binary-platforms.txt",
-         lambda doc: doc["jobs"]["build-cli"]["strategy"]["matrix"]["include"].pop())
-    case("build-cli: the command-line build job is missing", lambda doc: doc["jobs"].pop("build-cli"))
+    if profile["require_build_cli"]:
+        case("build-cli: matrix differs from config/release/binary-platforms.txt",
+             lambda doc: doc["jobs"]["build-cli"]["strategy"]["matrix"]["include"].pop())
+        case("build-cli: the command-line build job is missing", lambda doc: doc["jobs"].pop("build-cli"))
     case("job must have exactly one checkout step", lambda doc: steps(doc).__setitem__(0, {"name": "Checkout", "run": "true"}))
     return cases
 
@@ -556,7 +865,7 @@ def main():
     parsed = yaml_json.load(text, name)
     check_data(parsed, profile)
     if sys.argv[1] == "mutations":
-        cases = mutations(text)
+        cases = mutations(text, name)
         run_mutations(cases, text, parsed, profile)
         rules = rule_mutations(parsed, name)
         run_mutations(rules, text, parsed, profile)
@@ -564,13 +873,6 @@ def main():
 
 
 def run_mutations(cases, text, parsed, profile):
-    """Each case is mutated workflow text (read through yamlprims), a
-    mutated parsed workflow (a dict), or a (mutated, reason) pair whose
-    refusal must name that reason. Every case must differ from the original
-    and be refused by the policy (a ValueError from check_data). Any failure
-    of the YAML reader (refusal, exit status, timeout, size, malformed
-    output) is a ReaderError, not a ValueError, and fails the control: it
-    says nothing about the policy."""
     if not cases:
         fail("no mutation cases")
     for index, case in enumerate(cases):

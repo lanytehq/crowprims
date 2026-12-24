@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Controls for scripts/license-check.sh: required file presence, symlink refusal,
 # NOTICE North Carolina LLC wording (rejecting retired Florida/South Carolina
-# text), optional skip vs CROWPRIMS_LICENSE_CHECK_REQUIRED=1, and licvet checks.
+# text), per-crate NOTICE parity for publishable crates, optional skip vs
+# CROWPRIMS_LICENSE_CHECK_REQUIRED=1, and licvet checks.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -10,16 +11,18 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 repo="$scratch/repo"
-mkdir -p "$repo/scripts" "$repo/vendor/crucible-agent-interface-v0.2.7"
+mkdir -p "$repo/scripts" "$repo/config/release" "$repo/crates/crowprims-store" "$repo/vendor/crucible-agent-interface-v0.2.7"
 cp "$root/scripts/license-check.sh" "$repo/scripts/"
 chmod +x "$repo/scripts/license-check.sh"
 cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/NOTICE" "$repo/"
+cp "$root/NOTICE" "$repo/crates/crowprims-store/NOTICE"
+printf 'crowprims-store\n' >"$repo/config/release/publishable-crates.txt"
 cp "$root/vendor/crucible-agent-interface-v0.2.7/LICENSE" \
 	"$root/vendor/crucible-agent-interface-v0.2.7/LICENSE-CC0" \
 	"$repo/vendor/crucible-agent-interface-v0.2.7/"
 
 mkdir -p "$scratch/empty-bin" "$scratch/stub-bin"
-for cmd in bash dirname pwd grep; do
+for cmd in bash cmp dirname pwd grep; do
 	real_cmd="$(command -v "$cmd" || true)"
 	if [[ -n "$real_cmd" ]]; then
 		ln -s "$real_cmd" "$scratch/empty-bin/$cmd"
@@ -87,6 +90,16 @@ printf 'crowprims\n3 Leaps, LLC, a North Carolina LLC with offices in South Caro
 expect_refused 'retired state/office wording' CROWPRIMS_LICVET_BIN="$scratch/stub-bin/licvet"
 cp "$scratch/NOTICE.good" "$repo/NOTICE"
 
+# Per-crate NOTICE parity checks for publishable crates.
+printf 'drifted\n' >>"$repo/crates/crowprims-store/NOTICE"
+expect_refused 'crate notice file differs from root NOTICE: crates/crowprims-store/NOTICE' CROWPRIMS_LICVET_BIN="$scratch/stub-bin/licvet"
+rm "$repo/crates/crowprims-store/NOTICE"
+expect_refused 'missing, empty, or symlinked crate notice file: crates/crowprims-store/NOTICE' CROWPRIMS_LICVET_BIN="$scratch/stub-bin/licvet"
+ln -s "$repo/NOTICE" "$repo/crates/crowprims-store/NOTICE"
+expect_refused 'missing, empty, or symlinked crate notice file: crates/crowprims-store/NOTICE' CROWPRIMS_LICVET_BIN="$scratch/stub-bin/licvet"
+rm "$repo/crates/crowprims-store/NOTICE"
+cp "$scratch/NOTICE.good" "$repo/crates/crowprims-store/NOTICE"
+
 # Symlink or missing required license file is refused.
 mv "$repo/LICENSE-MIT" "$scratch/LICENSE-MIT.good"
 expect_refused 'missing, empty, or symlinked license/notice file: LICENSE-MIT' CROWPRIMS_LICVET_BIN="$scratch/stub-bin/licvet"
@@ -95,4 +108,4 @@ expect_refused 'missing, empty, or symlinked license/notice file: LICENSE-MIT' C
 rm "$repo/LICENSE-MIT"
 mv "$scratch/LICENSE-MIT.good" "$repo/LICENSE-MIT"
 
-echo '[ok] license-check: required files, NOTICE wording, optional skip and licvet gate'
+echo '[ok] license-check: required files, NOTICE wording, crate parity, optional skip and licvet gate'

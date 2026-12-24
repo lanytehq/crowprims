@@ -1,22 +1,30 @@
-# ADR-0002: Release Identity: One Signed Tag, Committed Public Pins, Verified Immutable Publication
+# ADR-0002: Release Identity: One Signed Tag, Committed Public Pins, Verified Immutable and Registry Publication
 
-Status: Accepted (2026-11-20)
+Status: Accepted (2026-11-20; updated 2026-12-23 for `crates.io` publication from `v0.6.1`)
 
 ## Context
 
-crowprims ships a Rust workspace (`crowprims`, `crowprims-sessions`,
-`crowprims-controllers`, `crowprims-testkit`, `crowprims-cli`) and one
-command-line binary, `crowprims`, built from `crowprims-cli`. Nothing is
-published to a package registry; consumers depend on the workspace from git
-by tag.
+crowprims ships a Rust workspace (`crowprims`, `crowprims-store`,
+`crowprims-sessions`, `crowprims-transcripts`, `crowprims-controllers`,
+`crowprims-testkit`, `crowprims-cli`) and one command-line binary, `crowprims`,
+built from `crowprims-cli`. Through `v0.6.0`, consumers pinned the workspace
+from git by tag. Starting with `v0.6.1`, the five library crates listed in
+`config/release/publishable-crates.txt` (`crowprims-store`,
+`crowprims-controllers`, `crowprims-sessions`, `crowprims`,
+`crowprims-transcripts`) are also published to crates.io as a secondary
+distribution surface after verified immutable GitHub release publication, while
+`crowprims-cli` and `crowprims-testkit` remain `publish = false`.
 
 The release process follows crucible PDR-0008 (public pins are committed and
 read from the tagged commit, one checker derives and verifies the fingerprint
 anchors, the checker and the release tag are explicit inputs with no
-fallback) and crucible PDR-0010 (the staged asset set is verified before an
+fallback), crucible PDR-0010 (the staged asset set is verified before an
 explicit, maintainer-controlled publication, and the published immutable
-release is verified afterwards). It is adapted from the release tooling of
-3leaps/canonprims.
+release is verified afterwards), and the Cargo package-registry profile of
+crucible PDR-0011 (credential-free CI compiles and verifies each `.crate`
+archive, and maintainer-side `--no-verify` packaging uploads only an archive
+matching that exact verified SHA-256 through a single-use credential provider).
+It is adapted from the release tooling of 3leaps/canonprims.
 
 ## Decision
 
@@ -42,11 +50,15 @@ release is verified afterwards). It is adapted from the release tooling of
    pre-tag gate compiles anything, the tagged source must contain no
    toolchain selector, Cargo configuration, build script, procedural macro,
    symlink or escaping manifest path; its workspace members must be exactly
-   `config/release/workspace-members.txt`; and its only git dependencies are
-   the exact entries of `config/release/git-dependencies.txt` (crate,
-   version, repository, tag), with every git source in `Cargo.lock` locked to
-   one of those repositories at that tag and its recorded commit (currently
-   empty; all dependencies resolve from crates.io).
+   `config/release/workspace-members.txt`; `[workspace.package]` must keep
+   `publish = false` as the fail-closed default while bidirectionally requiring
+   every crate in `config/release/publishable-crates.txt` to set
+   `publish = true` and every unlisted crate to resolve to `publish = false`;
+   and its only git dependencies are the exact entries of
+   `config/release/git-dependencies.txt` (crate, version, repository, tag),
+   with every git source in `Cargo.lock` locked to one of those repositories
+   at that tag and its recorded commit (currently empty; all dependencies
+   resolve from crates.io).
 4. **Explicit inputs.** The release tag comes only from
    `CROWPRIMS_RELEASE_TAG`; a bare `RELEASE_TAG` and the retired
    `CROWPRIMS_RELEASE_KEY` are refused by `make` from any origin, and no step
@@ -55,11 +67,12 @@ release is verified afterwards). It is adapted from the release tooling of
    0.1.8 or newer), with no `PATH` or unprefixed fallback; the workflow
    checkers read YAML only through the digest-pinned yamlprims CLI named by
    `CROWPRIMS_YAMLPRIMS_BIN`.
-5. **Read-only CI.** The tag workflow verifies the tag against the committed
-   pin, validates the committed anchors with a digest-pinned checker, checks
-   the release source, and builds artifacts. Every workflow is pinned by
-   digest and declares `permissions: contents: read`; no job holds write,
-   signing or release authority.
+5. **Read-only CI.** The tag workflow (`release.yml`) and the crate
+   verification workflow (`crates-verify.yml`) verify the tag against the
+   committed pin, validate the committed anchors with a digest-pinned checker,
+   check the release source, and build or package-verify artifacts. Every
+   workflow is pinned by digest and declares `permissions: contents: read`; no
+   job holds write, signing, release or registry authority.
 6. **Verified immutable publication (PDR-0010).** The maintainer creates the
    draft locally, uploads the signed set without clobbering attached draft
    bytes, and publishes with `make release-publish`, which verifies public
@@ -78,6 +91,26 @@ release is verified afterwards). It is adapted from the release tooling of
    only a fully verified release is complete. Immutable releases, public
    repository visibility, and Tag Publish Protection on `refs/tags/v*` are
    required before promotion.
+7. **Separated compilation and crates.io publication authority (PDR-0010 §3,
+   PDR-0011 Cargo profile; starting `v0.6.1`).** Registry publication runs only
+   after verified immutable GitHub release publication completes (`exit 0`).
+   Credential-free CI compiles and verifies each `.crate` archive against the
+   crates.io sparse index (`release.yml` `crate-check` for the Tier-0 leaf
+   crates `crowprims-store` and `crowprims-controllers`; `crates-verify.yml`
+   dispatched on `--ref vX.Y.Z` for `crowprims-sessions`, then `crowprims` and
+   `crowprims-transcripts` once their internal predecessors are indexed) and
+   records its SHA-256 bound to the tag object, commit, run ID and attempt.
+   The maintainer never compiles package code locally: `cargo package
+   --no-verify` in an isolated Cargo home must reproduce the CI-verified
+   `.crate` archive byte for byte, and `cargo publish --no-verify` uploads
+   strictly through `scripts/release-cargo-provider.py` (`cache: "never"`,
+   `operation_independent: false`), releasing the token from
+   `CROWPRIMS_CARGO_TOKEN_FILE` only for that exact registry URL, crate name,
+   version and SHA-256 `cksum` while refusing `--token`,
+   `CARGO_REGISTRY_TOKEN`, and `CARGO_REGISTRIES_*_TOKEN`. Completion requires
+   both the crates.io sparse-index `cksum` and downloaded `.crate` bytes to
+   match the verified digest. Publishing the root `crowprims` facade crate
+   claims the bare `crowprims` name directly on crates.io.
 
 ## Signing identity
 
@@ -117,17 +150,19 @@ control:
 - **Synthetic home paths.** The content check accepts `/home/test`, a
   synthetic fixture path used by the crate tests, as it accepts the other
   synthetic home names.
-- **Profile coverage.** Only `release.yml` is held to a step-by-step
-  reviewed profile; `ci.yml` is digest-pinned and read-only but not
-  profiled.
+- **Profile coverage.** `release.yml` and `crates-verify.yml` are held to
+  step-by-step reviewed profiles; `ci.yml` is digest-pinned and read-only but
+  not profiled.
 
 ## Consequences
 
 - The workspace crates and the CLI always carry the same version.
-- A consumer pinning `vX.Y.Z` from git gets the commit the release was built
-  and verified from.
-- Changing the platform matrix, a git dependency, a workflow or a pin is a
-  reviewed change to a committed trust file, and the release tooling refuses
-  any mismatch.
-- Releases before this record are not carried over; the first tag under it
-  is the adoption evidence.
+- A consumer pinning `vX.Y.Z` from git or depending on the `X.Y.Z` library
+  crates from crates.io gets the exact source revision verified and anchored by
+  the immutable release.
+- Changing the platform matrix, publishable crate list, a git dependency, a
+  workflow or a pin is a reviewed change to a committed trust file, and the
+  release tooling refuses any mismatch.
+- Releases before this record are not carried over; `v0.4.1` is the first
+  immutable GitHub release under it, and `v0.6.1` is the first release
+  publishing the five library crates to crates.io.

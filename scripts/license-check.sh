@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Verify repository license files, vendored schema license files, and NOTICE
-# corporate jurisdiction wording. When licvet is available (required during
-# release preflight via CROWPRIMS_LICENSE_CHECK_REQUIRED=1), validate standard
-# SPDX license text coverage across both root and vendored license files.
+# Verify repository license files, vendored schema license files, per-crate
+# NOTICE parity for publishable crates, and NOTICE corporate jurisdiction
+# wording. When licvet is available (required during release preflight via
+# CROWPRIMS_LICENSE_CHECK_REQUIRED=1), validate standard SPDX license text
+# coverage across both root and vendored license files.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -30,6 +31,19 @@ grep -qF '3 Leaps, LLC, a North Carolina LLC' NOTICE ||
 	die 'NOTICE must identify 3 Leaps, LLC, a North Carolina LLC'
 if grep -qiE 'Florida|South Carolina' NOTICE; then
 	die 'NOTICE contains retired state/office wording (Florida or South Carolina)'
+fi
+
+if [[ -f config/release/publishable-crates.txt ]]; then
+	[[ ! -L config/release/publishable-crates.txt ]] ||
+		die 'config/release/publishable-crates.txt may not be a symlink'
+	while IFS= read -r crate; do
+		[[ -n "$crate" ]] || continue
+		crate_notice="crates/$crate/NOTICE"
+		[[ -f "$crate_notice" && ! -L "$crate_notice" && -s "$crate_notice" ]] ||
+			die "missing, empty, or symlinked crate notice file: $crate_notice"
+		cmp -s NOTICE "$crate_notice" ||
+			die "crate notice file differs from root NOTICE: $crate_notice"
+	done <config/release/publishable-crates.txt
 fi
 
 bin="${CROWPRIMS_LICVET_BIN:-}"

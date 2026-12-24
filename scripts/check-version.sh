@@ -121,6 +121,12 @@ declared_members = [
     for line in members_file.read_text().splitlines()
     if line.strip() and not line.strip().startswith("#")
 ]
+publishable_file = root / "config" / "release" / "publishable-crates.txt"
+publishable_crates = {
+    line.strip()
+    for line in publishable_file.read_text().splitlines()
+    if line.strip() and not line.strip().startswith("#")
+}
 
 crate_dirs = sorted(p for p in (root / "crates").iterdir() if p.is_dir() and (p / "Cargo.toml").is_file())
 seen_names = set()
@@ -150,24 +156,63 @@ if failed_crates:
 print("\033[0;32m[OK]\033[0m All crates use workspace version")
 
 ws_deps = root_data.get("workspace", {}).get("dependencies", {})
+exact_pin_crates = {"crowprims-store"}
 dep_mismatch = False
 for dep_name, spec in sorted(ws_deps.items()):
     if not isinstance(spec, dict) or "path" not in spec:
         continue
+    target_pkg = spec.get("package", dep_name)
     dep_ver = spec.get("version")
-    if dep_ver != expected_version:
-        print(
-            f"\033[0;31m[ERROR]\033[0m workspace dependency {dep_name} (path={spec['path']!r}) "
-            f"version {dep_ver!r} does not match VERSION {expected_version}",
-            file=sys.stderr,
-        )
-        dep_mismatch = True
+    if target_pkg in publishable_crates:
+        want_dep_ver = f"={expected_version}" if target_pkg in exact_pin_crates else expected_version
+        if dep_ver != want_dep_ver:
+            print(
+                f"\033[0;31m[ERROR]\033[0m published workspace dependency {dep_name} (path={spec['path']!r}) "
+                f"version {dep_ver!r} does not match required {want_dep_ver!r}",
+                file=sys.stderr,
+            )
+            dep_mismatch = True
+    else:
+        if dep_ver is not None:
+            print(
+                f"\033[0;31m[ERROR]\033[0m unpublished workspace dependency {dep_name} (path={spec['path']!r}) "
+                f"must omit version so cargo package strips path-only dev-dependencies (got {dep_ver!r})",
+                file=sys.stderr,
+            )
+            dep_mismatch = True
 
 if dep_mismatch:
-    print("\033[0;31m[ERROR]\033[0m Run 'make version-sync' to sync internal path-dependency versions", file=sys.stderr)
+    print("\033[0;31m[ERROR]\033[0m Fix workspace internal path-dependency versions (run 'make version-sync' for published crates)", file=sys.stderr)
     sys.exit(1)
 
 print("\033[0;32m[OK]\033[0m Workspace path-dependency versions match")
+
+lock_file = root / "Cargo.lock"
+if lock_file.is_file():
+    lock_data = tomllib.loads(lock_file.read_text(encoding="utf-8"))
+    lock_members = {
+        pkg["name"]: pkg.get("version")
+        for pkg in lock_data.get("package", [])
+        if isinstance(pkg, dict) and pkg.get("name") in declared_members and "source" not in pkg
+    }
+    lock_failed = False
+    for member in declared_members:
+        if member not in lock_members:
+            print(
+                f"\033[0;31m[ERROR]\033[0m Cargo.lock is missing workspace member entry for {member}",
+                file=sys.stderr,
+            )
+            lock_failed = True
+        elif lock_members[member] != expected_version:
+            print(
+                f"\033[0;31m[ERROR]\033[0m Cargo.lock workspace member {member} version {lock_members[member]!r} "
+                f"does not match VERSION {expected_version} (run 'make version-sync')",
+                file=sys.stderr,
+            )
+            lock_failed = True
+    if lock_failed:
+        sys.exit(1)
+    print("\033[0;32m[OK]\033[0m Cargo.lock workspace member versions match")
 PY
 	exit 1
 fi

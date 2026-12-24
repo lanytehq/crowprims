@@ -1,14 +1,16 @@
 # Release Checklist
 
 How a maintainer cuts a crowprims release. A release is one signed annotated
-tag, `vX.Y.Z`, at a commit of `main`, and one immutable GitHub release bound to
-it ([ADR-0002](docs/decisions/ADR-0002-release-identity-and-tags.md)). Nothing
-is published to a package registry; consumers pin the tag from git. The signing
-material and the trust rules are in
-[docs/security/README.md](docs/security/README.md).
+tag, `vX.Y.Z`, at a commit of `main`, one immutable GitHub release bound to it,
+and (starting with `v0.6.1`) verified crates.io publication of the five library
+crates listed in `config/release/publishable-crates.txt`
+([ADR-0002](docs/decisions/ADR-0002-release-identity-and-tags.md)).
+`crowprims-cli` (distributed via signed GitHub release archives) and
+`crowprims-testkit` remain `publish = false`. The signing material and the
+trust rules are in [docs/security/README.md](docs/security/README.md).
 
-Signing, tagging and publishing are maintainer steps on the maintainer's
-machine. CI holds no signing or release authority.
+Signing, tagging, publishing and registry uploads are maintainer steps on the
+maintainer's machine. CI holds no signing, release or registry authority.
 
 ## Prerequisites
 
@@ -24,10 +26,18 @@ machine. CI holds no signing or release authority.
 - limensafe and the maintainer's catalog, which the pre-tag gate requires for
   the public-surface scan and `limensafe audit-publish` ref audit (it never runs
   in CI).
+- No `~/.cargo/credentials.toml` or `~/.cargo/credentials` file on disk, no
+  registry `token` key in any Cargo configuration file, and
+  `CROWPRIMS_CARGO_TOKEN_FILE`, `CARGO_REGISTRY_TOKEN` and
+  `CARGO_REGISTRIES_*_TOKEN` unset during preflight and build/test steps: the
+  crates.io token lives strictly in `CROWPRIMS_CARGO_TOKEN_FILE` outside the
+  repository, is exported only in §5 after `make release-publish` completes,
+  and is read only by `scripts/release-cargo-provider.py`.
 - The ceremony environment (outside this repository):
 
   ```bash
   eval "$(make -s release-env-reset)"                    # start from a clean shell state
+  unset CROWPRIMS_CARGO_TOKEN_FILE                       # exported only in §5 (crates.io)
   export CROWPRIMS_RELEASE_TAG="vX.Y.Z"                  # explicit; never derived
   export CROWPRIMS_TAG_MESSAGE_DIR="/path/outside/the/repository/$CROWPRIMS_RELEASE_TAG"
   export CROWPRIMS_DECERNOR_BIN=/absolute/path/to/decernor
@@ -48,7 +58,7 @@ machine. CI holds no signing or release authority.
 
   `make` refuses a bare `RELEASE_TAG` from any origin. `make release-env-check`
   refuses per-release values left over from another release (including stale
-  anchor/record paths or invalid `CROWPRIMS_RELEASE_LATEST` /
+  anchor/record paths, workflow run IDs, or invalid `CROWPRIMS_RELEASE_LATEST` /
   `CROWPRIMS_RELEASE_PRERELEASE` combinations).
 
 ## 0. First adoption only: public pins
@@ -83,12 +93,12 @@ top-level `permissions: contents: read`, no job may grant more, and every
 container image (job container, service or `docker://` step) must be pinned by
 an `@sha256:` digest. (Any
 workflow can be edited into one that runs on a tag, so all of them are
-pinned.) `release.yml` is further held to a reviewed profile by
-`scripts/release-workflow-permissions.py`, including a build matrix equal to
-`config/release/binary-platforms.txt`. Editing a workflow fails
-`make workflow-pin`, the CI `release-tooling` job and `make release-preflight`
-until the pin is updated, and tag verification checks the pin in the tagged
-commit. To change one:
+pinned.) `release.yml` and `crates-verify.yml` are further held to reviewed
+step-by-step profiles by `scripts/release-workflow-permissions.py`, including a
+CLI build matrix equal to `config/release/binary-platforms.txt`. Editing a
+workflow fails `make workflow-pin`, the CI `release-tooling` job and
+`make release-preflight` until the pin is updated, and tag verification checks
+the pin in the tagged commit. To change one:
 
 - [ ] Edit the workflow or action and update its line in the pin file in the
   same change (`shasum -a 256 <file>`).
@@ -104,28 +114,36 @@ commit. To change one:
   advance the compare links by hand. Every `## [x.y.z]` heading needs its
   footer definition.
 - [ ] `RELEASE_NOTES.md` has `## vX.Y.Z`; copy that section only to
-  `docs/releases/vX.Y.Z.md` (the signed release notes asset).
+  `docs/releases/vX.Y.Z.md` (the signed release notes asset, whose opening
+  summary paragraph also pre-seeds `make release-prepare-tag-message`).
 - [ ] If a git dependency moves, update `config/release/git-dependencies.txt`
   in the same change (crate, version, repository, tag and the commit the tag
   names); the release source check compares it with `Cargo.lock`.
 - [ ] Merge the release pack with an exact squash message whose body ends with
-  the standard attribution footer, then check it: `git log -1 --format=%B`.
-- [ ] `make release-preflight` on the merged `main`: clean tree, on `main`,
-  equal to `origin/main`, `make release-github-preflight` (the
-  `Tag Publish Protection` ruleset is active on exactly `refs/tags/v*`,
-  immutable releases are enabled, and the repository is public), the release
-  source inert for Cargo with `publish = false` and its git dependencies
-  allowlisted (checked before anything compiles), `make license-check` (with
-  `licvet` required), `make check`, `make version-check`, `make workflow-pin`,
-  `make release-tooling-test`, the public-surface scan (including
-  `limensafe audit-publish` across all remote refs), and the cut notes present.
+  the standard three-line attribution footer, then check it:
+  `git log -1 --format=%B`.
+- [ ] `make release-preflight` on the merged `main`: clean tree, no ambient
+  Cargo registry credentials, on `main`, equal to `origin/main`, `HEAD` commit
+  footer validated (`--validate-commit-footer HEAD`),
+  `make release-github-preflight` (the `Tag Publish Protection` ruleset is
+  active on exactly `refs/tags/v*`, immutable releases are enabled, and the
+  repository is public), the release source inert for Cargo with crate
+  publishability reconciled against `config/release/publishable-crates.txt` and
+  git dependencies allowlisted (checked before anything compiles),
+  `make license-check` (with `licvet` required and per-crate `NOTICE` parity),
+  `make check`, `make version-check`, `make workflow-pin`,
+  `make release-tooling-test`, `make release-check`, the public-surface scan
+  (including `limensafe audit-publish` across all remote refs), and the cut
+  notes and changelog compare links present.
 - [ ] Main CI is green on this exact commit. Preflight alone is not enough.
 
 ## 2. Tag
 
 - [ ] `make release-prepare-tag-message`. It creates `vX.Y.Z.txt` in
-  `CROWPRIMS_TAG_MESSAGE_DIR` and never overwrites. Complete it: subject
-  `Release X.Y.Z`, the release text, and the attribution footer.
+  `CROWPRIMS_TAG_MESSAGE_DIR` (never overwriting an existing file), pre-seeded
+  with subject `Release X.Y.Z`, the opening summary from
+  `docs/releases/vX.Y.Z.md`, and the canonical three-line attribution footer
+  from `HEAD`. Inspect `vX.Y.Z.txt` and confirm it reports `[ok] ... (complete)`.
 - [ ] `make release-validate-pin`.
 - [ ] `make release-tag`: the tag, signed by the committed subkey, local only,
   at `HEAD`, which must equal `origin/main`.
@@ -139,8 +157,8 @@ commit. To change one:
   `CROWPRIMS_RELEASE_ANCHOR_FILE` set for every later step (download refuses
   to run without it):
   `CROWPRIMS_EXPECTED_TAG_OBJECT=<vX.Y.Z object> CROWPRIMS_EXPECTED_COMMIT=<commit> make release-record-anchor`.
-  Every later step (download, draft, sign, upload, publish) is bound to the
-  tag object and the commit. `make release-env-check` confirms the shell.
+  Every later step (download, draft, sign, upload, publish, crates.io) is bound
+  to the tag object and the commit. `make release-env-check` confirms the shell.
 - [ ] A failed tag is never moved or re-pushed: fix forward with a new version.
 
 ## 3. Release workflow
@@ -148,10 +166,12 @@ commit. To change one:
 - [ ] The tag-triggered `Release` workflow is green: the tag verified, the
   committed anchors checked by the pinned decernor, the release source checked,
   five CLI archives (one per row of `config/release/binary-platforms.txt`), the
-  source archive, the SBOM and the release identity with the licenses and
-  NOTICE uploaded as workflow artifacts. It has read-only permissions and
-  creates no release. `make release-download` rebuilds the source archive from
-  the verified commit and refuses one that differs.
+  verified Tier-0 `.crate` packages and identity records (`crate-crowprims-store`
+  and `crate-crowprims-controllers`), the source archive, the SBOM and the
+  release identity with the licenses and NOTICE uploaded as workflow artifacts.
+  It has read-only permissions and creates no release. `make release-download`
+  rebuilds the source archive from the verified commit and refuses one that
+  differs.
 - [ ] Record in `docs/releases/vX.Y.Z.md` (in a follow-up commit after the
   release) the runner group and the runner image version from the job logs of
   the two arm64 cells, which have no versioned runner label.
@@ -174,8 +194,9 @@ from any staging directory and any worktree of one clone cannot interleave; a
 run that finds it held exits 3 (`busy`) and changes nothing. The lock cannot
 see another clone or another host. A maintainer who publishes from a
 different machine or clone must agree with any other publisher, outside this
-tooling, that only one of them works on the tag. A lock left by a crashed run names its process and host; remove it
-only after confirming nothing else is running.
+tooling, that only one of them works on the tag. A lock left by a crashed run
+names its process and host; remove it only after confirming nothing else is
+running.
 
 Publish one version at a time. Publication intent defaults to
 `CROWPRIMS_RELEASE_LATEST=true` and `CROWPRIMS_RELEASE_PRERELEASE=false`
@@ -257,15 +278,81 @@ declaration (`config/release/release-definition.json`,
   re-reading, and a failed verification is investigated and corrected with a new
   version.
 
-## 5. After the release
+## 5. crates.io (PDR-0010 §3, PDR-0011 Cargo profile)
+
+Run only after `make release-publish` finishes with `outcome=complete` (`exit 0`).
+The maintainer steps never compile release code locally: credential-free CI
+compiles and verifies each `.crate` archive and records its SHA-256; local
+`cargo package --no-verify` reproduces that archive byte for byte; and
+`cargo publish --no-verify` uploads strictly through
+`scripts/release-cargo-provider.py`, which releases the token only for that
+exact crate, version and SHA-256 `cksum`.
+
+Crates publish in `make release-crates-list` topological waves:
+1. **Tier 0 (leaf crates, verified in `release.yml` `crate-check`):**
+   `crowprims-store`, `crowprims-controllers`
+2. **Tier 1 (depends on `crowprims-store`):** `crowprims-sessions`
+3. **Tier 2 (depend on `crowprims-sessions` / `crowprims-store`):**
+   `crowprims`, `crowprims-transcripts`
+
+- [ ] Token & ownership hygiene (export only now, after `make release-publish`
+  exited `0`; `make release-crate-publish` re-verifies the external
+  `release.record` and `scripts/release-verify-publication.sh` before reading
+  or releasing the token):
+
+  ```bash
+  export CROWPRIMS_CARGO_TOKEN_FILE=/path/outside/the/repository/crates-io.token
+  ```
+
+  `CROWPRIMS_CARGO_TOKEN_FILE` points to an external file (`0600`) holding the
+  crates.io token; `CARGO_REGISTRY_TOKEN` and `CARGO_REGISTRIES_*_TOKEN` are
+  unset, and no Cargo config or credentials file carries a token.
+  - **Initial `v0.6.1` bootstrap only:** use a short-lived token under
+    `@3leapsdave` (sole human owner) carrying `publish-new` + `publish-update`.
+    Publishing the five crates claims bare `crowprims` directly on crates.io as
+    the live root facade crate. Immediately after all five crates publish,
+    optionally add a GitHub team owner (`cargo owner --add github:lanytehq:<team>`
+    for each of the five crates), revoke the `publish-new` bootstrap token on
+    crates.io, and replace `CROWPRIMS_CARGO_TOKEN_FILE` with an update-only
+    (`publish-update`) token scoped strictly to `crowprims-store`,
+    `crowprims-controllers`, `crowprims-sessions`, `crowprims`, and
+    `crowprims-transcripts`.
+- [ ] `make release-crates-clean` so no `dist/crates/*.identity.json` from an
+  earlier release remains.
+
+For each crate in wave order:
+
+- [ ] CI package verification is green on the release tag:
+  - **Tier 0 (`crowprims-store`, `crowprims-controllers`):** already verified by
+    the `crate-check` job of the tag-triggered `Release` workflow (`release.yml`).
+  - **Tier 1 (`crowprims-sessions`, once `crowprims-store` is indexed) & Tier 2
+    (`crowprims` and `crowprims-transcripts`, dispatched in parallel once
+    `crowprims-sessions` is indexed):**
+    `gh workflow run crates-verify.yml --ref "$CROWPRIMS_RELEASE_TAG" -f crate="$CRATE"`
+- [ ] `make release-crates-fetch CRATE=$CRATE`: downloads the verified `.crate`
+  and `<crate>.identity.json` from the exact successful run at the anchored
+  commit (if multiple runs exist for `crates-verify.yml`, set
+  `CROWPRIMS_CRATE_RUN_ID=<run-id>` for that crate's run, then unset
+  `CROWPRIMS_CRATE_RUN_ID` before the next crate).
+- [ ] `make release-crate-dry-run CRATE=$CRATE`: packages locally with
+  `--no-verify` in an empty Cargo home and confirms exact SHA-256 byte equality
+  with the CI-verified archive; nothing is uploaded.
+- [ ] `make release-crate-publish CRATE=$CRATE`: after typed confirmation (or
+  `CROWPRIMS_CRATE_PUBLISH_CONFIRM=$CRATE@X.Y.Z:<sha256>`), uploads through
+  `scripts/release-cargo-provider.py`, polls the crates.io sparse index, and
+  verifies both the sparse-index `cksum` and downloaded `.crate` bytes against
+  the verified SHA-256 before moving to the next wave.
+
+## 6. After the release
 
 - [ ] Verify that the external pre-publication record
   (`CROWPRIMS_RELEASE_RECORD_FILE` / `$CROWPRIMS_RELEASE_EVIDENCE_ROOT/<tag>/release.record`)
   and the ceremony anchor (`CROWPRIMS_RELEASE_ANCHOR_FILE`) are archived in the
   release evidence directory outside this repository, then run
   `make release-clean`.
-- [ ] A consumer can pin the release from git: `cargo` resolves
-  `crowprims = { git = "https://github.com/lanytehq/crowprims", tag = "vX.Y.Z" }`.
+- [ ] A consumer can resolve the release both from crates.io
+  (`crowprims-sessions = "X.Y.Z"`, `crowprims-transcripts = "X.Y.Z"`) and from
+  the signed git tag (`git = "https://github.com/lanytehq/crowprims", tag = "vX.Y.Z"`).
 - [ ] Someone other than the publisher verifies the published release: the
   tag, the anchors, immutability, the manifests and every digest
   (`CROWPRIMS_RELEASE_TAG=vX.Y.Z make release-stage-published`).

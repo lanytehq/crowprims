@@ -20,7 +20,7 @@ stop() {
 [[ "$CROWPRIMS_PGP_KEY_ID" =~ ^[0-9A-F]{40}!$ ]] || stop 'signing-subkey selector must be 40 uppercase hex ending in !'
 [[ -f "$CROWPRIMS_MINISIGN_PUB_EXPORT" && -s "$CROWPRIMS_MINISIGN_PUB_EXPORT" && ! -L "$CROWPRIMS_MINISIGN_PUB_EXPORT" ]] ||
 	stop 'minisign public export must be a nonempty regular file, not a symlink'
-python3 - "$CROWPRIMS_GPG_HOMEDIR" "$HOME/.gnupg" "$root" <<'PY'
+python3 -I -B - "$CROWPRIMS_GPG_HOMEDIR" "$HOME/.gnupg" "$root" <<'PY'
 from pathlib import Path
 import sys
 home, default, repo = (Path(p).resolve() for p in sys.argv[1:4])
