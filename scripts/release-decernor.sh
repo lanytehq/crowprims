@@ -22,7 +22,7 @@ resolve_release_decernor() {
 		return 1
 	}
 	version="${BASH_REMATCH[1]}"
-	python3 - "$version" "$extended" <<'PY' || return 1
+	python3 -I -B - "$version" "$extended" <<'PY' || return 1
 import re
 import sys
 version, extended = sys.argv[1:]

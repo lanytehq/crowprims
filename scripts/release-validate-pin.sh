@@ -57,7 +57,7 @@ fi
 # Shape only: a comment line, then one key line whose decoded length is that of
 # a minisign public key (2-byte algorithm, 8-byte key id, 32-byte key). A secret
 # key is longer, whatever its comment says. The fingerprint is decernor's.
-python3 - "$scratch/minisign.pub" <<'PY2' || stop 'minisign pin is not exactly one public key'
+python3 -I -B - "$scratch/minisign.pub" <<'PY2' || stop 'minisign pin is not exactly one public key'
 import base64
 import binascii
 import sys

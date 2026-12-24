@@ -7,7 +7,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish.workspace = true
+publish = true
+documentation = "https://docs.rs/crowprims"
+readme = "README.md"
 description = "Facade for host-side coding-harness primitives"
 
 [dependencies]

@@ -65,7 +65,7 @@ committed() {
 # shellcheck source=scripts/release-yamlprims.sh
 source "$root/scripts/release-yamlprims.sh"
 resolve_release_yamlprims || exit 1
-python3 -B -E "$root/scripts/release-workflow-pin.py" verify-commit "$target" >/dev/null || exit 1
+python3 -I -B "$root/scripts/release-workflow-pin.py" verify-commit "$target" >/dev/null || exit 1
 committed docs/security/release-signing-keys.asc "$keyring/keys.asc"
 committed docs/security/crowprims-minisign.pub "$keyring/minisign.pub"
 committed keys/expected-fingerprints.txt "$keyring/anchors.txt"

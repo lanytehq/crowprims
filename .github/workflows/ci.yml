@@ -167,10 +167,12 @@ jobs:
 
   release-tooling:
     # Synthetic release controls: throwaway keys, local fixtures, mocked remote
-    # state. The checker is the digest-pinned decernor the tag workflow uses.
+    # state, plus live-tree source/license/content/package verification on the
+    # pinned MSRV toolchain. The checker is the digest-pinned decernor the tag
+    # workflow uses.
     name: release-tooling
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -179,6 +181,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
+        with:
+          toolchain: 1.89.0
 
       - name: Install the pinned checker
         run: |
@@ -201,5 +208,5 @@ jobs:
           scripts/ci-install-yamlprims.sh python3
           minisign -v
 
-      - name: Release tooling controls and workflow pin
-        run: make release-tooling-test workflow-pin
+      - name: Live-tree hygiene, package check, release tooling controls, and workflow pin
+        run: make source-check license-check content-check jq-portability release-check release-tooling-test workflow-pin

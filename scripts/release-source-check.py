@@ -29,9 +29,15 @@ Refuses, anywhere in the commit's tree:
     no branch or rev), and a Cargo.lock git source that is not one of those
     repositories at that tag and its pinned commit;
     [patch], [replace] and package.workspace.
-Requires the workspace members to be exactly the crates listed in
-config/release/workspace-members.txt (read from the commit), each at
-crates/<name>/Cargo.toml naming that package.
+Requires:
+  - the workspace members to be exactly the crates listed in
+    config/release/workspace-members.txt (read from the commit), each at
+    crates/<name>/Cargo.toml naming that package;
+  - [workspace.package] publish = false as the fail-closed default;
+  - every crate in config/release/publishable-crates.txt to be a workspace
+    member setting publish = true and carrying description, license,
+    repository, and an in-crate readme blob;
+  - every other manifest in the tree to resolve to publish = false.
 
 crowprims bans build.rs tree-wide. A crate that ever needs a build script is
 allowlisted by its exact path rather than by removing the build.rs check.
@@ -132,6 +138,21 @@ def read_git_allowlist(text):
             raise ValueError(f"malformed or duplicate git-dependencies.txt line: {line!r}")
         allowed[fields[0]] = tuple(fields[1:])
     return allowed
+
+
+def read_publishable_plan(text):
+    """config/release/publishable-crates.txt: one bare crate name per line."""
+    names = text.splitlines()
+    if (
+        not names
+        or any(not n or n != n.strip() or n.startswith("#") for n in names)
+        or len(names) != len(set(names))
+        or any(not re.fullmatch(r"crowprims(?:-[a-z0-9]+)*", n) for n in names)
+    ):
+        raise ValueError(
+            "config/release/publishable-crates.txt must list each published crowprims crate once as a bare name"
+        )
+    return names
 
 
 def check_git_dependency(path, label, name, spec, allowed):
@@ -238,10 +259,23 @@ def check_manifest(path, data):
             raise ValueError(f"{path}: workspace members must be under crates/")
 
 
+def has_nonempty_str_or_ws(pkg, ws_pkg, key):
+    value = pkg.get(key)
+    if isinstance(value, str) and bool(value.strip()):
+        return True
+    if isinstance(value, dict) and value == {"workspace": True}:
+        ws_val = ws_pkg.get(key)
+        return isinstance(ws_val, str) and bool(ws_val.strip())
+    return False
+
+
 def check(repo, commit):
     manifests = []
+    regular_blobs = set()
     folded_paths = {}
     for mode, kind, path in entries(repo, commit):
+        if mode in ("100644", "100755") and kind == "blob":
+            regular_blobs.add(path)
         parts = pathlib.PurePosixPath(path).parts
         # Names are compared case-folded: macOS and Windows filesystems are
         # case-insensitive, so .CARGO/config.toml is .cargo/config.toml there.
@@ -260,6 +294,8 @@ def check(repo, commit):
             raise ValueError(f"{path}: Cargo configuration is not allowed in the release source")
         if name == "build.rs":
             raise ValueError(f"{path}: a build script is not allowed in the release source")
+        if len(parts) == 1 and name.endswith((".py", ".pyc", ".pth", ".pyw")):
+            raise ValueError(f"{path}: Python modules at the repository root are not allowed in the release source")
         if name == "cargo.toml":
             if parts[-1] != "Cargo.toml":
                 raise ValueError(f"{path}: a manifest must be named exactly Cargo.toml")
@@ -276,13 +312,21 @@ def check(repo, commit):
             if line and not line.startswith("#")]
     if not plan or len(plan) != len(set(plan)):
         raise ValueError("config/release/workspace-members.txt must list each workspace crate once")
+    publishable = read_publishable_plan(blob(repo, commit, "config/release/publishable-crates.txt"))
+    outside_members = [crate for crate in publishable if crate not in plan]
+    if outside_members:
+        raise ValueError(
+            f"config/release/publishable-crates.txt lists crate(s) absent from workspace-members.txt: {', '.join(outside_members)}"
+        )
     members = parsed.get("Cargo.toml", {}).get("workspace", {}).get("members", [])
     if sorted(members) != sorted(f"crates/{crate}" for crate in plan):
         raise ValueError("workspace members differ from config/release/workspace-members.txt")
-    ws_publish = parsed.get("Cargo.toml", {}).get("workspace", {}).get("package", {}).get("publish")
-    if ws_publish is not None and ws_publish is not False:
-        raise ValueError("Cargo.toml: workspace.package.publish must be false (git-tag distribution only)")
+    ws_pkg = parsed.get("Cargo.toml", {}).get("workspace", {}).get("package", {})
+    ws_publish = ws_pkg.get("publish")
+    if ws_publish is not False:
+        raise ValueError("Cargo.toml: workspace.package.publish must be false (fail-closed workspace default)")
     member_manifests = {f"crates/{crate}/Cargo.toml" for crate in plan}
+    publishable_manifests = {f"crates/{crate}/Cargo.toml": crate for crate in publishable}
     for crate in plan:
         path = f"crates/{crate}/Cargo.toml"
         pkg = parsed.get(path, {}).get("package", {})
@@ -297,15 +341,33 @@ def check(repo, commit):
         if not isinstance(pkg, dict):
             raise ValueError(f"{path}: [package] must be a table")
         pub = pkg.get("publish")
-        in_root_workspace = path == "Cargo.toml" or path in member_manifests
-        inherited_false = (
-            in_root_workspace
-            and isinstance(pub, dict)
-            and pub.get("workspace") is True
-            and ws_publish is False
-        )
-        if pub is not False and not inherited_false:
-            raise ValueError(f"{path}: package.publish must be false (directly or via workspace.package.publish = false)")
+        if path in publishable_manifests:
+            crate = publishable_manifests[path]
+            if pub is not True:
+                raise ValueError(f"{path}: published crate {crate} must explicitly set package.publish = true")
+            desc = pkg.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                raise ValueError(f"{path}: published crate {crate} must declare package.description")
+            if not has_nonempty_str_or_ws(pkg, ws_pkg, "license"):
+                raise ValueError(f"{path}: published crate {crate} must declare package.license")
+            if not has_nonempty_str_or_ws(pkg, ws_pkg, "repository"):
+                raise ValueError(f"{path}: published crate {crate} must declare package.repository")
+            readme = pkg.get("readme")
+            if not isinstance(readme, str) or not readme.strip():
+                raise ValueError(f"{path}: published crate {crate} must declare package.readme")
+            readme_rel = "/".join(pathlib.PurePosixPath(f"crates/{crate}", readme).parts)
+            if readme_rel not in regular_blobs:
+                raise ValueError(f"{path}: published crate {crate} readme {readme_rel} is missing")
+        else:
+            in_root_workspace = path == "Cargo.toml" or path in member_manifests
+            inherited_false = (
+                in_root_workspace
+                and isinstance(pub, dict)
+                and pub.get("workspace") is True
+                and ws_publish is False
+            )
+            if pub is not False and not inherited_false:
+                raise ValueError(f"{path}: package.publish must be false (directly or via workspace.package.publish = false)")
 
 
 def check_worktree(repo, commit, tree):

@@ -22,7 +22,7 @@ if grep -q -e 'PRIVATE KEY BLOCK' -e 'secret key' "$asc" "$pub"; then
 fi
 # Shape only: two lines and two records naming the same values. The values
 # themselves are checked by decernor below, never re-derived here.
-python3 - "$txt" "$ndjson" <<'PY'
+python3 -I -B - "$txt" "$ndjson" <<'PY'
 import json
 import pathlib
 import re

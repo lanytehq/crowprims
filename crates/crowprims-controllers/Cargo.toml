@@ -7,7 +7,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish.workspace = true
+publish = true
+documentation = "https://docs.rs/crowprims-controllers"
+readme = "README.md"
+exclude = ["tests/", "docs/"]
 description = "Contract and feature-gated native protocol adapters for owned coding-harness attachments"
 
 [features]

@@ -16,7 +16,7 @@ fail() {
 reset_line="$("$root/scripts/release-env.sh" reset)"
 for name in CROWPRIMS_RELEASE_TAG CROWPRIMS_RELEASE_COMMIT CROWPRIMS_EXPECTED_TAG_OBJECT CROWPRIMS_EXPECTED_COMMIT \
 	CROWPRIMS_RELEASE_ANCHOR_FILE CROWPRIMS_RELEASE_RECORD_FILE CROWPRIMS_RELEASE_RUN_ID CROWPRIMS_RELEASE_RUN_ATTEMPT \
-	CROWPRIMS_RELEASE_LATEST CROWPRIMS_RELEASE_PRERELEASE; do
+	CROWPRIMS_CRATE_RUN_ID CROWPRIMS_RELEASE_LATEST CROWPRIMS_RELEASE_PRERELEASE; do
 	grep -qw "$name" <<<"$reset_line" || fail "reset does not unset $name"
 done
 [[ "$reset_line" == unset\ * && "$(wc -l <<<"$reset_line" | tr -d ' ')" == 1 ]] || fail "reset is not a single unset line"
@@ -61,7 +61,7 @@ refused() {
 	grep -qF -- "$pattern" "$scratch/out" || { cat "$scratch/out" >&2; fail "refusal did not mention: $pattern"; }
 }
 clean=(-u CROWPRIMS_RELEASE_COMMIT -u CROWPRIMS_EXPECTED_TAG_OBJECT -u CROWPRIMS_EXPECTED_COMMIT -u CROWPRIMS_RELEASE_ANCHOR_FILE
-	-u CROWPRIMS_RELEASE_RECORD_FILE -u CROWPRIMS_RELEASE_RUN_ID -u CROWPRIMS_RELEASE_RUN_ATTEMPT
+	-u CROWPRIMS_RELEASE_RECORD_FILE -u CROWPRIMS_RELEASE_RUN_ID -u CROWPRIMS_RELEASE_RUN_ATTEMPT -u CROWPRIMS_CRATE_RUN_ID
 	-u CROWPRIMS_RELEASE_LATEST -u CROWPRIMS_RELEASE_PRERELEASE)
 
 # The tag itself.
@@ -156,6 +156,9 @@ refused "CROWPRIMS_RELEASE_RUN_ID=200 is a run for 'v1.2.2', not v1.2.3" ${clean
 refused "could not be looked up on GitHub (offline, or not a crowprims run)" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=300
 refused "is not a workflow run id" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ID=abc
 refused "CROWPRIMS_RELEASE_RUN_ATTEMPT is set without CROWPRIMS_RELEASE_RUN_ID" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_RUN_ATTEMPT=1
+passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_CRATE_RUN_ID=100
+refused "CROWPRIMS_CRATE_RUN_ID=200 is a run for 'v1.2.2', not v1.2.3" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_CRATE_RUN_ID=200
+refused "is not a workflow run id" ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_CRATE_RUN_ID=abc
 
 # Release intent booleans and pre-publication record path hygiene.
 passes ${clean[@]+"${clean[@]}"} CROWPRIMS_RELEASE_TAG=v1.2.3 CROWPRIMS_RELEASE_LATEST=true CROWPRIMS_RELEASE_PRERELEASE=false

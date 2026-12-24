@@ -22,10 +22,11 @@ help:
 	@echo "  version-major        Bump major version (0.1.0 -> 1.0.0)"
 	@echo "  content-check        Refuse local paths, private keys, tokens and commit markers in tracked files"
 	@echo "  license-check        Verify LICENSE/NOTICE files, NC LLC wording, and licvet SPDX coverage"
-	@echo "  source-check         Verify HEAD release source is inert for Cargo and publish = false"
+	@echo "  source-check         Verify HEAD release source is inert for Cargo and crate publishability matches plan"
 	@echo "  prepush              Run check plus optional surface-scan before pushing"
 	@echo "  pr-final             Run check plus required surface-scan (needs CROWPRIMS_SURFACE_PR_TEXT)"
 	@echo "  workflow-pin         Every workflow matches its reviewed digest and is read-only (CROWPRIMS_YAMLPRIMS_BIN)"
+	@echo "  release-check        Package publishable crates locally without compiling or publishing"
 	@echo "  release-tooling-test Synthetic release-tooling controls (no operator keys or credentials)"
 	@echo "  release-*            Release ceremony targets; see RELEASE_CHECKLIST.md"
 
@@ -122,22 +123,9 @@ version-set: ## Set explicit version (V=X.Y.Z)
 	@echo "$(V)" > $(VERSION_FILE)
 	@echo "Version set to $(V)"
 
-version-sync: ## Sync VERSION file to Cargo workspace
+version-sync: ## Sync VERSION file to Cargo workspace and Cargo.lock
 	@ver=$$(tr -d ' \t\r\n' < $(VERSION_FILE)); \
-	if cargo set-version -V >/dev/null 2>&1; then \
-		cargo set-version --workspace "$$ver"; \
-		echo "[ok] Synced Cargo workspace to $$ver"; \
-	else \
-		python3 -I -B -c "import pathlib, re, sys; \
-ver = sys.argv[1]; \
-p = pathlib.Path('Cargo.toml'); \
-text = p.read_text(); \
-text, _ = re.subn(r'(?m)^version = \"[^\"]*\"', 'version = \"%s\"' % ver, text, count=1); \
-text, _ = re.subn(r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bversion = \")[^\"]*(\"[^}\n]*\bpath = \"crates/)', r'\g<1>%s\g<2>' % ver, text); \
-text, _ = re.subn(r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bpath = \"crates/[^\"\n]*\"[^}\n]*\bversion = \")[^\"]*(\")', r'\g<1>%s\g<2>' % ver, text); \
-p.write_text(text); \
-print('[ok] Synced Cargo workspace to %s' % ver)" "$$ver"; \
-	fi
+	python3 -I -B scripts/version-sync.py "$$ver"
 
 version-check: ## Validate version consistency across files
 	@echo "Checking version consistency..."
@@ -155,7 +143,7 @@ content-check: ## Refuse local paths, private keys, tokens and commit markers in
 license-check: ## Verify LICENSE/NOTICE files, NC LLC wording, and licvet SPDX coverage
 	@scripts/license-check.sh
 
-source-check: ## Verify HEAD release source is inert for Cargo and publish = false
+source-check: ## Verify HEAD release source is inert for Cargo and crate publishability matches plan
 	@python3 -I -B scripts/release-source-check.py HEAD
 
 jq-portability: ## jq variables are valid in jq 1.6 and 1.7; scripts parse under bash 3.2
@@ -165,7 +153,7 @@ jq-portability: ## jq variables are valid in jq 1.6 and 1.7; scripts parse under
 # CROWPRIMS_YAMLPRIMS_BIN (absolute path; no PATH lookup). See
 # config/yamlprims-cli.txt.
 workflow-pin: ## Every workflow matches its reviewed digest and is read-only (needs CROWPRIMS_YAMLPRIMS_BIN)
-	python3 -B -E scripts/release-workflow-pin.py check
+	python3 -I -B scripts/release-workflow-pin.py check
 
 doctor: ## Report host tool versions against the recommended minimums (DOCTOR_SCOPE=release|dev)
 	@scripts/doctor.sh $(or $(DOCTOR_SCOPE),release)
@@ -176,7 +164,7 @@ surface-scan: ## Public-surface scan (tree, commit messages, branch) when LIMENS
 	@scripts/surface-scan.sh
 
 # -----------------------------------------------------------------------------
-# Release (crucible PDR-0008 identity, PDR-0010 publication)
+# Release (crucible PDR-0008 identity, PDR-0010 publication, PDR-0011 crates.io)
 # -----------------------------------------------------------------------------
 #
 # A release is one signed annotated tag, vX.Y.Z, at a commit of main. The tag
@@ -199,10 +187,11 @@ surface-scan: ## Public-surface scan (tree, commit messages, branch) when LIMENS
 #   CROWPRIMS_RELEASE_RECORD_FILE     external pre-publication record (or CROWPRIMS_RELEASE_EVIDENCE_ROOT)
 #   CROWPRIMS_RELEASE_LATEST          publication intent boolean (default true)
 #   CROWPRIMS_RELEASE_PRERELEASE      publication intent boolean (default false)
+#   CROWPRIMS_CARGO_TOKEN_FILE        external crates.io token file (crates.io step only)
 #
 # The public pins are committed (docs/security, keys/, config/release) and
 # every verify and staging step reads them from the tagged commit. CI holds
-# no signing or release authority; publication is a local maintainer step.
+# no signing, release or registry authority; publication is a local maintainer step.
 
 # Release stages must not overlap under `make -j`.
 .NOTPARALLEL:
@@ -218,15 +207,20 @@ REQUIRE_RELEASE_TAG = @if [ -z "$(CROWPRIMS_RELEASE_TAG)" ]; then \
 
 DIST_RELEASE := dist/release
 DIST_PUBLISHED := dist/published
+DIST_CRATES := dist/crates
 
-.PHONY: release-tooling-test release-github-preflight release-preflight release-prepare-tag-message release-tag
+.PHONY: release-tooling-test release-check release-github-preflight release-preflight release-prepare-tag-message release-tag
 .PHONY: release-push-tag release-verify-tag release-verify-remote-tag release-record-anchor release-env-reset release-env-check
-.PHONY: release-export-pin release-validate-pin release-insert-anchors release-source-check release-clean
+.PHONY: release-export-pin release-validate-pin release-insert-anchors release-crates-list release-source-check
+.PHONY: release-crates-fetch release-crate-dry-run release-crate-publish release-crates-clean release-clean
 .PHONY: release-download release-notes release-checksums release-create-draft release-stage release-sign release-verify
 .PHONY: release-upload release-publish release-verify-publication release release-stage-published
 
 release-tooling-test: ## Synthetic release-tooling controls (no operator keys or credentials)
 	scripts/release-tooling-test.sh
+
+release-check: version-check ## Package publishable crates locally (does not compile or publish)
+	scripts/check-packages.sh
 
 release-github-preflight: ## Verify the Tag Publish Protection ruleset and immutable releases (read-only)
 	scripts/release-github-preflight.sh
@@ -235,20 +229,30 @@ release-preflight: ## Pre-tag gate on a clean main synced with origin
 	@source scripts/release-decernor.sh && resolve_release_decernor && echo "[ok] checker $$RELEASE_DECERNOR_BIN"
 	@source scripts/release-yamlprims.sh && resolve_release_yamlprims && echo "[ok] YAML reader $$RELEASE_YAMLPRIMS_BIN"
 	@test -z "$$(git status --porcelain)" || { echo "error: working tree not clean"; git status --short; exit 1; }
+	@# The gate builds and tests the tree; no registry credential or token-file
+	@# pointer may be present in the environment, Cargo home, or Cargo config.
+	@test -z "$${CROWPRIMS_CARGO_TOKEN_FILE+x}" || { echo "error: unset CROWPRIMS_CARGO_TOKEN_FILE before release-preflight; export it only at crates.io publication"; exit 1; }
+	@leaked_tokens="$$(compgen -e -X '!CARGO_REGISTRIES_*_TOKEN' || true)"; \
+	test -z "$${CARGO_REGISTRY_TOKEN+x}$$leaked_tokens" || { echo "error: unset CARGO_REGISTRY_TOKEN / CARGO_REGISTRIES_*_TOKEN"; exit 1; }
+	python3 -I -B scripts/check-registry-config.py --forbid-tokens
 	@test "$$(git symbolic-ref --quiet --short HEAD)" = main || { echo "error: release from main"; exit 1; }
 	git fetch --quiet origin main
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "error: HEAD differs from origin/main"; exit 1; }
+	python3 -I -B scripts/release-prepare-tag-message.py --validate-commit-footer HEAD
 	scripts/release-github-preflight.sh
 	@# The source to be tagged must be inert for Cargo before anything builds it.
 	python3 -I -B scripts/release-source-check.py HEAD
 	CROWPRIMS_LICENSE_CHECK_REQUIRED=1 scripts/license-check.sh
-	$(MAKE) check version-check workflow-pin release-tooling-test
+	$(MAKE) check version-check workflow-pin release-tooling-test release-check
 	CROWPRIMS_SURFACE_SCAN_REQUIRED=1 CROWPRIMS_SURFACE_SCOPE=release scripts/surface-scan.sh
-	@notes="docs/releases/v$$(tr -d ' \t\r\n' < $(VERSION_FILE)).md"; \
-	test -f "$$notes" || { echo "error: $$notes is required"; exit 1; }
+	@ver="$$(tr -d ' \t\r\n' < $(VERSION_FILE))"; \
+	notes="docs/releases/v$$ver.md"; \
+	test -f "$$notes" || { echo "error: $$notes is required"; exit 1; }; \
+	grep -q "^## \[$$ver\]" CHANGELOG.md || { echo "error: CHANGELOG.md has no [$$ver] section"; exit 1; }; \
+	grep -q "^\[$$ver\]: " CHANGELOG.md || { echo "error: CHANGELOG.md has no [$$ver] compare link"; exit 1; }
 	@echo "[ok] release preflight; next: make release-prepare-tag-message"
 
-release-prepare-tag-message: ## Prepare the tag annotation message (outside the repo)
+release-prepare-tag-message: ## Prepare the tag annotation message (outside the repo, pre-seeded from release notes + HEAD footer)
 	$(REQUIRE_RELEASE_TAG)
 	scripts/release-tag-operator.sh prepare-message
 
@@ -289,12 +293,33 @@ release-validate-pin: ## Validate the committed public pins and anchors
 release-insert-anchors: ## Derive the fingerprint anchors with decernor (refuses overwrite)
 	scripts/release-insert-anchors.sh
 
+release-crates-list: ## List the published crates in registry order
+	@python3 -I -B scripts/release-crates.py list
+
 release-source-check: ## The tagged release source is inert for Cargo (git plumbing only)
 	$(REQUIRE_RELEASE_TAG)
 	@commit="$$(git rev-parse --verify --quiet "refs/tags/$(CROWPRIMS_RELEASE_TAG)^{commit}")" || { echo "error: $(CROWPRIMS_RELEASE_TAG) is absent"; exit 1; }; \
 	python3 -I -B scripts/release-source-check.py "$$commit"
 
-release-clean: ## Remove dist/release, dist/published, and their staging anchors (records live outside checkout)
+release-crates-fetch: ## Fetch one crate's CI package verification (CRATE=name)
+	$(REQUIRE_RELEASE_TAG)
+	@test -n "$(CRATE)" || { echo "error: CRATE=<name> is required"; exit 1; }
+	/bin/bash scripts/release-crates-fetch.sh "$(CROWPRIMS_RELEASE_TAG)" "$(CRATE)" "$(DIST_CRATES)"
+
+release-crate-dry-run: ## Match the local package to the CI-verified archive (CRATE=name; no upload)
+	$(REQUIRE_RELEASE_TAG)
+	@test -n "$(CRATE)" || { echo "error: CRATE=<name> is required"; exit 1; }
+	CROWPRIMS_CRATE_RECORDS="$(abspath $(DIST_CRATES))" /bin/bash scripts/release-crate-publish.sh "$(CRATE)"
+
+release-crate-publish: ## Publish one crate through the release credential provider (CRATE=name; maintainer)
+	$(REQUIRE_RELEASE_TAG)
+	@test -n "$(CRATE)" || { echo "error: CRATE=<name> is required"; exit 1; }
+	CROWPRIMS_CRATE_RECORDS="$(abspath $(DIST_CRATES))" /bin/bash scripts/release-crate-publish.sh --publish "$(CRATE)"
+
+release-crates-clean: ## Remove dist/crates
+	rm -rf "$(DIST_CRATES)"
+
+release-clean: release-crates-clean ## Remove dist/release, dist/published, their staging anchors, and dist/crates
 	rm -rf "$(DIST_RELEASE)" "$(DIST_RELEASE).anchor" "$(DIST_PUBLISHED)" "$(DIST_PUBLISHED).anchor"
 
 release-download: ## Fetch the exact successful tag-workflow artifacts

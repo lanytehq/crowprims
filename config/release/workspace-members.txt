@@ -1,7 +1,8 @@
 # The workspace crates, each at crates/<name>/Cargo.toml. The workspace
-# members must be exactly these (scripts/release-source-check.py). Nothing is
-# published to a registry; the release ships the crowprims CLI built from
-# crowprims-cli.
+# members must be exactly these (scripts/release-source-check.py). The
+# subset published to crates.io is declared in
+# config/release/publishable-crates.txt; crowprims-cli and crowprims-testkit
+# remain publish = false.
 crowprims
 crowprims-store
 crowprims-sessions

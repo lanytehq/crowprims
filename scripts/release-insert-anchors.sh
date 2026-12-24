@@ -37,7 +37,7 @@ derive() {
 		--format ndjson --path-mode none >"$out/minisign.all.ndjson"
 	grep -F '"fingerprint_scheme":"minisign-public-blob-sha256-v1"' "$out/minisign.all.ndjson" \
 		>"$out/minisign.ndjson" || true
-	python3 - "$out" <<'PY'
+	python3 -I -B - "$out" <<'PY'
 import json
 import pathlib
 import sys

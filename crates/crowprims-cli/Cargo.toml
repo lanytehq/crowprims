@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish.workspace = true
+publish = false
 description = "CLI for host-side coding-harness primitives"
 
 [[bin]]

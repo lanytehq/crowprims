@@ -3,7 +3,9 @@
 # The tagged release source is refused when it carries anything Cargo or rustup
 # would act on: toolchain selectors, .cargo configuration, build scripts,
 # symlinks, submodules or manifest paths that leave the crate. Git dependencies
-# are accepted only as exact allowlisted entries, checked against Cargo.lock.
+# are accepted only as exact allowlisted entries, checked against Cargo.lock,
+# and crate publishability must reconcile bidirectionally against
+# config/release/publishable-crates.txt.
 set -euo pipefail
 # shellcheck source=scripts/release-test-fixture.sh
 source "$(dirname "$0")/release-test-fixture.sh"
@@ -14,14 +16,17 @@ git -C "$repo" init -q -b main
 git -C "$repo" config user.name fixture
 git -C "$repo" config user.email fixture@example.invalid
 git -C "$repo" config commit.gpgsign false
-printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n' >"$repo/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\nlicense = "MIT OR Apache-2.0"\nrepository = "https://github.com/lanytehq/crowprims"\n' >"$repo/Cargo.toml"
+printf '[package]\nname = "crowprims-cli"\npublish.workspace = true\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' \
+	>"$repo/crates/crowprims-cli/Cargo.toml"
+printf '[package]\nname = "crowprims-sessions"\npublish = true\ndescription = "synthetic"\nlicense.workspace = true\nrepository.workspace = true\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' \
+	>"$repo/crates/crowprims-sessions/Cargo.toml"
 for crate in crowprims-cli crowprims-sessions; do
-	printf '[package]\nname = "%s"\npublish.workspace = true\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' "$crate" \
-		>"$repo/crates/$crate/Cargo.toml"
 	printf '// synthetic\n' >"$repo/crates/$crate/src/lib.rs"
 	printf 'synthetic\n' >"$repo/crates/$crate/README.md"
 done
 printf '# synthetic\ncrowprims-cli\ncrowprims-sessions\n' >"$repo/config/release/workspace-members.txt"
+printf 'crowprims-sessions\n' >"$repo/config/release/publishable-crates.txt"
 pin_rev=0192fe424925f60536c5bdb93839eeb64175c857
 other_rev=1111111111111111111111111111111111111111
 printf '# synthetic\nsysprims-proc 0.2.1 https://github.com/3leaps/sysprims v0.2.1 %s\n' "$pin_rev" \
@@ -60,6 +65,9 @@ refuse 'Cargo configuration'
 printf 'fn main() {}\n' >"$repo/crates/crowprims-cli/build.rs"
 fixture_commit "$repo" build-rs
 refuse 'build script'
+printf 'raise RuntimeError("shadowed re")\n' >"$repo/re.py"
+fixture_commit "$repo" root-py-shadow
+refuse 'Python modules at the repository root'
 mkdir -p "$repo/libs/crowprims-x"
 printf 'fn main() {}\n' >"$repo/libs/crowprims-x/build.rs"
 fixture_commit "$repo" build-rs-elsewhere
@@ -148,7 +156,7 @@ printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessio
 fixture_commit "$repo" workspace-git
 refuse 'workspace.dependencies.evil uses git; only an allowlisted'
 # The allowlisted git dependency, exactly as listed, passes in any table.
-ws='[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n\n[workspace.dependencies]\n'
+ws='[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\nlicense = "MIT OR Apache-2.0"\nrepository = "https://github.com/lanytehq/crowprims"\n\n[workspace.dependencies]\n'
 allowed='sysprims-proc = { version = "0.2.1", git = "https://github.com/3leaps/sysprims", tag = "v0.2.1" }'
 printf "$ws"'%s\n' "$allowed" >"$repo/Cargo.toml"
 fixture_commit "$repo" workspace-git-allowed
@@ -185,8 +193,8 @@ lockcase "$good_source" 'sysprims-proc must be locked once at 0.2.1' \
 git -C "$repo" rm -q Cargo.lock
 fixture_commit "$repo" no-lock
 refuse 'Cargo.lock is required'
-# The allowlist and the member list are read from the commit and must be
-# well formed.
+# The allowlist, member list and publishable-crates list are read from the
+# commit and must be well formed.
 printf 'sysprims-proc 0.2.1 https://github.com/3leaps/sysprims main %s\n' "$pin_rev" >"$repo/config/release/git-dependencies.txt"
 fixture_commit "$repo" bad-allowlist
 refuse 'malformed or duplicate git-dependencies.txt line'
@@ -199,10 +207,19 @@ fixture_commit "$repo" no-allowlist
 refuse 'config/release/git-dependencies.txt is required'
 printf 'crowprims-cli\n' >"$repo/config/release/workspace-members.txt"
 fixture_commit "$repo" short-members
-refuse 'workspace members differ from config/release/workspace-members.txt'
+refuse 'absent from workspace-members.txt'
 printf 'crowprims-cli\ncrowprims-sessions\ncrowprims-cli\n' >"$repo/config/release/workspace-members.txt"
 fixture_commit "$repo" duplicate-members
 refuse 'must list each workspace crate once'
+git -C "$repo" rm -q config/release/publishable-crates.txt
+fixture_commit "$repo" no-publishable-crates
+refuse 'config/release/publishable-crates.txt is required'
+printf 'crowprims-sessions\ncrowprims-sessions\n' >"$repo/config/release/publishable-crates.txt"
+fixture_commit "$repo" duplicate-publishable-crates
+refuse 'publishable-crates.txt must list each published crowprims crate once'
+printf 'crowprims-missing\n' >"$repo/config/release/publishable-crates.txt"
+fixture_commit "$repo" unlisted-member-publishable
+refuse 'absent from workspace-members.txt: crowprims-missing'
 printf '[package]\nname = "other"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
 fixture_commit "$repo" misnamed-crate
 refuse 'workspace crate crowprims-cli must be at crates/crowprims-cli/Cargo.toml'
@@ -271,19 +288,45 @@ printf "$core"'\n[dependencies]\nhelper = { path = "../../tools/helper" }\n' >"$
 fixture_commit "$repo" non-crates-path-dep
 refuse 'path must name a crate under crates/ in the tree'
 
-# Registry publication guard: publish = false is required across all workspace crates.
+# Bidirectional registry publication guard:
+# 1) unpublished workspace crates (crowprims-cli) must resolve to publish = false;
+# 2) published workspace crates (crowprims-sessions) must set publish = true and metadata.
 printf '[package]\nname = "crowprims-cli"\nreadme = "README.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
 fixture_commit "$repo" omitted-publish
 refuse 'package.publish must be false'
 printf '[package]\nname = "crowprims-cli"\npublish = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-cli/Cargo.toml"
 fixture_commit "$repo" true-publish
 refuse 'package.publish must be false'
+printf '[package]\nname = "crowprims-sessions"\npublish = false\ndescription = "synthetic"\nlicense.workspace = true\nrepository.workspace = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-false
+refuse 'published crate crowprims-sessions must explicitly set package.publish = true'
+printf '[package]\nname = "crowprims-sessions"\npublish = ["crates-io"]\ndescription = "synthetic"\nlicense.workspace = true\nrepository.workspace = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-list
+refuse 'published crate crowprims-sessions must explicitly set package.publish = true'
+printf '[package]\nname = "crowprims-sessions"\npublish = true\nlicense.workspace = true\nrepository.workspace = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-no-description
+refuse 'published crate crowprims-sessions must declare package.description'
+printf '[package]\nname = "crowprims-sessions"\npublish = true\ndescription = "synthetic"\nrepository.workspace = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-no-license
+refuse 'published crate crowprims-sessions must declare package.license'
+printf '[package]\nname = "crowprims-sessions"\npublish = true\ndescription = "synthetic"\nlicense.workspace = true\nreadme = "README.md"\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-no-repository
+refuse 'published crate crowprims-sessions must declare package.repository'
+printf '[package]\nname = "crowprims-sessions"\npublish = true\ndescription = "synthetic"\nlicense.workspace = true\nrepository.workspace = true\n' >"$repo/crates/crowprims-sessions/Cargo.toml"
+fixture_commit "$repo" published-crate-no-readme-key
+refuse 'published crate crowprims-sessions must declare package.readme'
+git -C "$repo" rm -q crates/crowprims-sessions/README.md
+fixture_commit "$repo" published-crate-missing-readme-blob
+refuse 'published crate crowprims-sessions readme crates/crowprims-sessions/README.md is missing'
 printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = ["crates-io"]\n' >"$repo/Cargo.toml"
 fixture_commit "$repo" workspace-publish-registry
 refuse 'workspace.package.publish must be false'
+printf '[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\nlicense = "MIT"\nrepository = "https://github.com/lanytehq/crowprims"\n' >"$repo/Cargo.toml"
+fixture_commit "$repo" workspace-publish-omitted
+refuse 'workspace.package.publish must be false'
 # A root [package] or an extra in-tree manifest outside workspace-members.txt
 # must also carry effective publish = false.
-printf '[package]\nname = "root-pkg"\npublish = true\n\n[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\n' >"$repo/Cargo.toml"
+printf '[package]\nname = "root-pkg"\npublish = true\n\n[workspace]\nmembers = ["crates/crowprims-cli", "crates/crowprims-sessions"]\n\n[workspace.package]\npublish = false\nlicense = "MIT OR Apache-2.0"\nrepository = "https://github.com/lanytehq/crowprims"\n' >"$repo/Cargo.toml"
 fixture_commit "$repo" root-package-publish-true
 refuse 'Cargo.toml: package.publish must be false'
 git -C "$repo" reset -q --hard "$base"
@@ -307,4 +350,4 @@ printf 'pub fn u() {}\n' >"$repo/crates/unlisted-inherit/src/lib.rs"
 fixture_commit "$repo" unlisted-workspace-inherit
 refuse 'crates/unlisted-inherit/Cargo.toml: package.publish must be false'
 
-echo '[ok] release source and git dependency allowlist controls passed'
+echo '[ok] release source, publishable crate matrix, and git dependency allowlist controls passed'

@@ -1,3 +1,5 @@
+check-registry-config
+check-version
 content-check
 doctor
 host-path-check
@@ -6,9 +8,14 @@ license-check
 release-anchors
 release-assets
 release-ci-artifact-draft
+release-crate-publish
+release-crate-record
+release-crates
+release-crates-fetch
 release-env
 release-gh
 release-github-preflight
+release-index-entry
 release-make
 release-post-tag-selector
 release-promotion-recovery
