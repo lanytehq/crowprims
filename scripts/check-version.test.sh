@@ -29,12 +29,16 @@ sed -i.bak '1s/^/## v9.8.7\n\n/' "$ws/RELEASE_NOTES.md"
 rm -f "$ws/CHANGELOG.md.bak" "$ws/RELEASE_NOTES.md.bak"
 "$ws/scripts/check-version.sh" >/dev/null
 
-# crowprims-testkit remains versionless in [workspace.dependencies].
+# crowprims-testkit remains versionless and crowprims-store stays exact-pinned (=9.8.7) in [workspace.dependencies].
 python3 -I -B - "$ws/Cargo.toml" <<'PY'
 import pathlib, tomllib, sys
 data = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())
-tk = data["workspace"]["dependencies"]["crowprims-testkit"]
+deps = data["workspace"]["dependencies"]
+tk = deps["crowprims-testkit"]
 assert "version" not in tk and tk["path"] == "crates/crowprims-testkit", tk
+assert deps["crowprims-store"]["version"] == "=9.8.7", deps["crowprims-store"]
+assert deps["crowprims-sessions"]["version"] == "9.8.7", deps["crowprims-sessions"]
+assert deps["crowprims-transcripts"]["version"] == "9.8.7", deps["crowprims-transcripts"]
 PY
 
 # If cargo is installed, --locked metadata still parses cleanly after version-sync.
@@ -63,13 +67,21 @@ PY
 expect_fail_with 'unpublished workspace dependency crowprims-testkit' "$ws/scripts/check-version.sh"
 cp "$fixture_dir/Cargo.toml.good" "$ws/Cargo.toml"
 
-# Negative control 3: published internal path dependency version mismatch.
+# Negative control 3: published internal path dependency version mismatch (and missing '=' exact pin on crowprims-store).
 python3 -I -B - "$ws/Cargo.toml" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-p.write_text(p.read_text().replace('crowprims-store = { version = "9.8.7"', 'crowprims-store = { version = "0.6.0"', 1))
+p.write_text(p.read_text().replace('crowprims-store = { version = "=9.8.7"', 'crowprims-store = { version = "9.8.7"', 1))
 PY
-expect_fail_with 'published workspace dependency crowprims-store' "$ws/scripts/check-version.sh"
+expect_fail_with "published workspace dependency crowprims-store" "$ws/scripts/check-version.sh"
+cp "$fixture_dir/Cargo.toml.good" "$ws/Cargo.toml"
+
+python3 -I -B - "$ws/Cargo.toml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace('crowprims-sessions = { version = "9.8.7"', 'crowprims-sessions = { version = "=9.8.7"', 1))
+PY
+expect_fail_with "published workspace dependency crowprims-sessions" "$ws/scripts/check-version.sh"
 cp "$fixture_dir/Cargo.toml.good" "$ws/Cargo.toml"
 
 # Negative control 4: member crate stops inheriting version.workspace = true.

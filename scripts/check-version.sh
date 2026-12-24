@@ -156,6 +156,7 @@ if failed_crates:
 print("\033[0;32m[OK]\033[0m All crates use workspace version")
 
 ws_deps = root_data.get("workspace", {}).get("dependencies", {})
+exact_pin_crates = {"crowprims-store"}
 dep_mismatch = False
 for dep_name, spec in sorted(ws_deps.items()):
     if not isinstance(spec, dict) or "path" not in spec:
@@ -163,10 +164,11 @@ for dep_name, spec in sorted(ws_deps.items()):
     target_pkg = spec.get("package", dep_name)
     dep_ver = spec.get("version")
     if target_pkg in publishable_crates:
-        if dep_ver != expected_version:
+        want_dep_ver = f"={expected_version}" if target_pkg in exact_pin_crates else expected_version
+        if dep_ver != want_dep_ver:
             print(
                 f"\033[0;31m[ERROR]\033[0m published workspace dependency {dep_name} (path={spec['path']!r}) "
-                f"version {dep_ver!r} does not match VERSION {expected_version}",
+                f"version {dep_ver!r} does not match required {want_dep_ver!r}",
                 file=sys.stderr,
             )
             dep_mismatch = True

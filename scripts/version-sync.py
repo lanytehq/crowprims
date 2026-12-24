@@ -6,6 +6,21 @@ import pathlib
 import re
 import sys
 
+# Internal published crates that are not standalone stability surfaces must use
+# an exact `=<VERSION>` requirement in [workspace.dependencies].
+EXACT_PIN_CRATES = frozenset({"crowprims-store"})
+
+
+def _dep_version(line_prefix: str, path_value: str, ver: str) -> str:
+    m_pkg = re.search(r'\bpackage = "([^"]+)"', line_prefix)
+    dep_key = line_prefix.split("=", 1)[0].strip()
+    target_pkg = (
+        m_pkg.group(1)
+        if m_pkg
+        else pathlib.PurePosixPath(path_value.rstrip("/")).name or dep_key
+    )
+    return f"={ver}" if target_pkg in EXACT_PIN_CRATES else ver
+
 
 def main() -> None:
     if len(sys.argv) != 2 or not re.fullmatch(
@@ -21,13 +36,13 @@ def main() -> None:
     if count != 1:
         sys.exit("error: failed to update [workspace.package] version in Cargo.toml")
     text, _ = re.subn(
-        r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bversion = ")[^"]*("[^}\n]*\bpath = "crates/)',
-        rf"\g<1>{ver}\g<2>",
+        r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bversion = ")[^"]*("[^}\n]*\bpath = "(crates/[^"\n]*)")',
+        lambda m: f"{m.group(1)}{_dep_version(m.group(1), m.group(3), ver)}{m.group(2)}",
         text,
     )
     text, _ = re.subn(
-        r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bpath = "crates/[^"\n]*"[^}\n]*\bversion = ")[^"]*(")',
-        rf"\g<1>{ver}\g<2>",
+        r'(?m)^([a-z0-9][a-z0-9_-]* = \{[^}\n]*\bpath = "(crates/[^"\n]*)"[^}\n]*\bversion = ")[^"]*(")',
+        lambda m: f"{m.group(1)}{_dep_version(m.group(1), m.group(2), ver)}{m.group(3)}",
         text,
     )
     cargo_toml.write_text(text, encoding="utf-8")

@@ -22,7 +22,7 @@ publish = false
 
 [workspace.dependencies]
 crowprims-sessions = { version = "0.6.0", path = "crates/crowprims-sessions" }
-crowprims-store = { version = "0.6.0", path = "crates/crowprims-store" }
+crowprims-store = { version = "=0.6.0", path = "crates/crowprims-store" }
 crowprims-testkit = { path = "crates/crowprims-testkit" }
 crowprims-transcripts = { version = "0.6.0", path = "crates/crowprims-transcripts" }
 

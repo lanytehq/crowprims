@@ -113,6 +113,12 @@ with tarfile.open(archive, "r:gz") as packaged:
     manifest = tomllib.loads(packaged.extractfile(manifest_path).read().decode("utf-8"))
 
 assert "patch" not in manifest, "local patches leaked into archive"
+expected_license = "(MIT OR Apache-2.0) AND Unicode-3.0" if crate == "crowprims-transcripts" else "MIT OR Apache-2.0"
+assert manifest.get("package", {}).get("license") == expected_license, (
+    crate,
+    manifest.get("package", {}).get("license"),
+    expected_license,
+)
 
 def check_dependencies(sections):
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
@@ -120,9 +126,10 @@ def check_dependencies(sections):
             pkg_name = spec.get("package", name) if isinstance(spec, dict) else name
             assert pkg_name not in unpublished, f"unpublished workspace dependency {pkg_name} leaked into {archive}"
             if pkg_name == "crowprims" or pkg_name.startswith("crowprims-"):
+                expected_req = f"={version}" if pkg_name == "crowprims-store" else version
                 assert (
                     isinstance(spec, dict)
-                    and spec.get("version") == version
+                    and spec.get("version") == expected_req
                     and not any(key in spec for key in ("path", "git", "registry", "registry-index"))
                 ), (crate, section, name, spec)
 
