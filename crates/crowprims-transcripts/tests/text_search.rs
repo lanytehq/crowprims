@@ -9,7 +9,7 @@ use crowprims_testkit::FixtureHome;
 use crowprims_transcripts::{
     read_transcript_page, search_text, CwdFilter, CwdFilterMode, HarnessSearchCoverage, MatchMode,
     PageMode, SearchStoreStatus, SessionLivenessFilter, TextSearchMode, TextSearchReport,
-    TextSearchRequest, TranscriptError, TranscriptPage, TranscriptPageRequest, TranscriptStatus,
+    TextSearchRequest, TranscriptPage, TranscriptPageRequest, TranscriptStatus,
 };
 use jsonschema::Validator;
 use rusqlite::{params, Connection};
@@ -19,6 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+
+static HOOK_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1597,6 +1599,9 @@ fn source_byte_accounting_multipage_unavailable_effective_recency_and_final_read
                 crowprims_transcripts::set_test_post_admit_hook(None);
             }
         }
+        let _hook_serial = HOOK_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let stop_home = FixtureHome::new().unwrap();
         let slug = stop_home.path().join(".claude/projects/-work-stop");
@@ -2037,6 +2042,9 @@ fn agy_multi_session_search_batches_summaries_db_and_survives_live_wal_checkpoin
         }
     }
 
+    let _hook_serial = HOOK_TEST_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _clear = ClearHooks;
     let report_validator = build_search_report_validator();
     let home = FixtureHome::new().unwrap();
@@ -2548,6 +2556,9 @@ fn agy_multi_session_search_batches_summaries_db_and_survives_live_wal_checkpoin
             "00000000-0000-4000-8000-000000000801",
         ))
         .unwrap_err();
-        assert!(matches!(sym_err, TranscriptError::UnsafeSource { .. }));
+        assert!(matches!(
+            sym_err,
+            crowprims_transcripts::TranscriptError::UnsafeSource { .. }
+        ));
     }
 }
