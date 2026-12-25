@@ -14,7 +14,7 @@ use crowprims_transcripts::{
     DEFAULT_SEARCH_MAX_SESSIONS_INSPECTED, DEFAULT_SEARCH_MAX_TOTAL_SCAN_BYTES,
     MAX_SNIPPET_SCALARS, MAX_TITLE_SCALARS,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,8 @@ use time::{Duration, OffsetDateTime};
 #[command(
     name = "crowprims",
     version,
-    about = "Observe local coding-harness sessions"
+    about = "Observe local coding-harness sessions",
+    arg_required_else_help = true
 )]
 struct Cli {
     #[command(subcommand)]
@@ -221,8 +222,16 @@ struct SearchTextArgs {
     phrase: bool,
 
     /// Synthetic or actual home directory containing harness state.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "source_roots")]
     home: Option<PathBuf>,
+
+    /// Direct harness store root as HARNESS=PATH (repeatable; mutually exclusive with --home, requires --liveness all).
+    #[arg(
+        long = "source-root",
+        value_name = "HARNESS=PATH",
+        value_parser = parse_source_root
+    )]
+    source_roots: Vec<(Harness, PathBuf)>,
 
     /// Include only sessions matching this working directory.
     #[arg(long)]
@@ -318,7 +327,9 @@ fn main() {
             use clap::error::ErrorKind;
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                    | ErrorKind::DisplayVersion
             ) {
                 error.exit();
             }
@@ -545,6 +556,40 @@ fn parse_marker(value: &str) -> Result<IdentityMarker, String> {
     })
 }
 
+fn parse_source_root(value: &str) -> Result<(Harness, PathBuf), String> {
+    let (raw_harness, raw_path) = value
+        .split_once('=')
+        .ok_or_else(|| "source root must use HARNESS=PATH".to_owned())?;
+    if raw_harness.is_empty() || raw_path.is_empty() {
+        return Err("source root harness and path must be non-empty".to_owned());
+    }
+    let harness_arg =
+        HarnessArg::from_str(raw_harness, false).map_err(|_| "unknown harness".to_owned())?;
+    Ok((harness_arg.into(), PathBuf::from(raw_path)))
+}
+
+/// Redact multiple directory prefixes (`<source-root>`, `<home>`, etc.) in
+/// longest-prefix-first order. Bare root prefixes (`"/"` / `"\\"`) become
+/// empty after trimming trailing separators and are intentionally skipped
+/// (matching `redact_home`) so path separators inside placeholders and prose
+/// such as `"read/write"` are never corrupted.
+fn redact_paths(message: &str, bases: &[(PathBuf, &'static str)]) -> String {
+    let mut ordered: Vec<(String, &'static str)> = bases
+        .iter()
+        .filter_map(|(path, placeholder)| {
+            let s = path.to_string_lossy();
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            (!trimmed.is_empty()).then(|| (trimmed.to_owned(), *placeholder))
+        })
+        .collect();
+    ordered.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
+    let mut out = message.to_owned();
+    for (prefix, placeholder) in ordered {
+        out = out.replace(&prefix, placeholder);
+    }
+    out
+}
+
 fn transcript(args: TranscriptArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mode_count = u8::from(args.cursor.is_some())
         + u8::from(args.after.is_some())
@@ -641,14 +686,10 @@ fn write_human_transcript_page(page: &TranscriptPage) -> io::Result<()> {
         || "-".to_owned(),
         |t| scrub_display_text(t, MAX_TITLE_SCALARS),
     );
-    let clean_cursor = page
-        .next_cursor
-        .as_deref()
-        .map_or_else(|| "-".to_owned(), |c| scrub_display_text(c, 2048));
 
     writeln!(
         out,
-        "session\t{}\t{}\tstatus={}\tcwd={}\ttitle={}\titems={}\ttruncated={}\thas_more={}\tnext_cursor={}",
+        "session\t{}\t{}\tstatus={}\tcwd={}\ttitle={}\titems={}\ttruncated={}\thas_more={}",
         page.session.harness.as_str(),
         clean_sid,
         transcript_status_str(page.transcript_status),
@@ -656,8 +697,7 @@ fn write_human_transcript_page(page: &TranscriptPage) -> io::Result<()> {
         clean_title,
         page.items.len(),
         page.page_truncated,
-        page.has_more,
-        clean_cursor
+        page.has_more
     )?;
 
     for item in &page.items {
@@ -800,6 +840,9 @@ fn write_human_transcript_page(page: &TranscriptPage) -> io::Result<()> {
             }
         }
     }
+    if let Some(cursor) = page.next_cursor.as_deref() {
+        writeln!(out, "next_cursor\t{}", scrub_display_text(cursor, 2048))?;
+    }
     out.flush()
 }
 
@@ -807,10 +850,6 @@ fn search_text_cmd(args: SearchTextArgs) -> Result<(), Box<dyn std::error::Error
     if args.cwd_exact && args.cwd.is_none() {
         return Err("--cwd-exact requires --cwd".into());
     }
-    let home = match args.home {
-        Some(home) => home,
-        None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set; use --home")?),
-    };
     let since = modified_since(args.since_hours)?;
     let before = match args.before.as_deref() {
         Some(raw) => Some(
@@ -826,18 +865,48 @@ fn search_text_cmd(args: SearchTextArgs) -> Result<(), Box<dyn std::error::Error
         args.query
     };
 
-    let mut req = TextSearchRequest::from_home(home.clone());
+    let mut redact_bases: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut req = if args.source_roots.is_empty() {
+        let home = match args.home {
+            Some(home) => home,
+            None => PathBuf::from(
+                env::var_os("HOME").ok_or("HOME is not set; use --home or --source-root")?,
+            ),
+        };
+        redact_bases.push((home.clone(), "<home>"));
+        let mut r = TextSearchRequest::from_home(home);
+        r.harnesses = args
+            .harness
+            .into_iter()
+            .map(Into::into)
+            .collect::<BTreeSet<_>>();
+        r
+    } else {
+        let mut roots_map = BTreeMap::new();
+        for (harness, path) in args.source_roots {
+            redact_bases.push((path.clone(), "<source-root>"));
+            if roots_map.insert(harness, path).is_some() {
+                return Err("duplicate --source-root harness".into());
+            }
+        }
+        if let Some(env_home) = env::var_os("HOME") {
+            redact_bases.push((PathBuf::from(env_home), "<home>"));
+        }
+        if !args.harness.is_empty() {
+            let selected: BTreeSet<Harness> = args.harness.into_iter().map(Into::into).collect();
+            if !selected.iter().all(|h| roots_map.contains_key(h)) {
+                return Err("each requested --harness must have a matching --source-root".into());
+            }
+            roots_map.retain(|h, _| selected.contains(h));
+        }
+        TextSearchRequest::from_source_roots(roots_map)
+    };
     req.query = query;
     req.match_mode = if args.phrase {
         MatchMode::Phrase
     } else {
         MatchMode::AllTerms
     };
-    req.harnesses = args
-        .harness
-        .into_iter()
-        .map(Into::into)
-        .collect::<BTreeSet<_>>();
     req.working_directory = args.cwd.map(|path| CwdFilter {
         path,
         mode: if args.cwd_exact {
@@ -861,7 +930,7 @@ fn search_text_cmd(args: SearchTextArgs) -> Result<(), Box<dyn std::error::Error
     };
 
     let report = search_text(&req, &Cancellation::default())
-        .map_err(|err| format_cli_transcript_error(&err, &home, None))?;
+        .map_err(|err| format_cli_transcript_error_multi(&err, &redact_bases, None))?;
 
     if args.json {
         serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
@@ -874,7 +943,7 @@ fn search_text_cmd(args: SearchTextArgs) -> Result<(), Box<dyn std::error::Error
         eprintln!(
             "crowprims: {}: {}",
             scrub_display_text(warning.driver, 128),
-            scrub_display_text(&redact_home(&warning.message, &home), 512)
+            scrub_display_text(&redact_paths(&warning.message, &redact_bases), 512)
         );
     }
     Ok(())
@@ -890,6 +959,15 @@ fn redact_token(message: &str, token: Option<&str>, placeholder: &str) -> String
 fn format_cli_transcript_error(
     err: &TranscriptError,
     redact_base: &Path,
+    redact_session_id: Option<&str>,
+) -> String {
+    let bases = [(redact_base.to_path_buf(), "<home>")];
+    format_cli_transcript_error_multi(err, &bases, redact_session_id)
+}
+
+fn format_cli_transcript_error_multi(
+    err: &TranscriptError,
+    redact_bases: &[(PathBuf, &'static str)],
     redact_session_id: Option<&str>,
 ) -> String {
     let raw = match err {
@@ -920,8 +998,8 @@ fn format_cli_transcript_error(
             )
         }
     };
-    let home_redacted = redact_home(&raw, redact_base);
-    let fully_redacted = redact_token(&home_redacted, redact_session_id, "<session>");
+    let paths_redacted = redact_paths(&raw, redact_bases);
+    let fully_redacted = redact_token(&paths_redacted, redact_session_id, "<session>");
     scrub_display_text(&fully_redacted, 512)
 }
 
@@ -976,6 +1054,11 @@ fn write_human_text_search_report(
             || "unknown".to_owned(),
             |p| scrub_display_text(&p.to_string_lossy(), 4096),
         );
+        let liveness = if hit.session.observed_live {
+            "observed-live"
+        } else {
+            "not-observed"
+        };
         let first_seq = hit
             .first_match_seq
             .map_or_else(|| "-".to_owned(), |s| s.to_string());
@@ -989,11 +1072,12 @@ fn write_human_text_search_report(
         );
         writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             hit.session.harness.as_str(),
             sid,
             updated,
             cwd,
+            liveness,
             transcript_status_str(hit.transcript_status),
             hit.matched_turn_count,
             first_seq,
@@ -1007,9 +1091,18 @@ fn write_human_text_search_report(
     let before_str = before
         .and_then(|dt| dt.format(&Rfc3339).ok())
         .unwrap_or_else(|| "unbounded".to_owned());
+    let (mut eligible, mut inspected, mut unavailable, mut capped, mut skipped_budget) =
+        (0_usize, 0_usize, 0_usize, 0_usize, 0_usize);
+    for cov in &report.coverage {
+        eligible = eligible.saturating_add(cov.eligible_sessions);
+        inspected = inspected.saturating_add(cov.inspected_sessions);
+        unavailable = unavailable.saturating_add(cov.unavailable_sessions);
+        capped = capped.saturating_add(cov.bytes_capped_sessions);
+        skipped_budget = skipped_budget.saturating_add(cov.skipped_budget_sessions);
+    }
     writeln!(
         out,
-        "mode={} hits={} since={} before={} sessions_truncated={} results_truncated={} elapsed_limit={} cancelled={}",
+        "mode={} hits={} since={} before={} sessions_truncated={} results_truncated={} elapsed_limit={} cancelled={} eligible={} inspected={} unavailable={} capped={} skipped_budget={}",
         text_search_mode_str(report.mode),
         report.hits.len(),
         since_str,
@@ -1017,7 +1110,12 @@ fn write_human_text_search_report(
         report.sessions_truncated,
         report.results_truncated,
         report.elapsed_limit_reached,
-        report.cancelled
+        report.cancelled,
+        eligible,
+        inspected,
+        unavailable,
+        capped,
+        skipped_budget
     )?;
     out.flush()
 }
@@ -1093,6 +1191,36 @@ mod tests {
         let message = "excluded OpenCode session with out-of-range created epoch";
         assert_eq!(redact_home(message, Path::new("/home/user")), message);
         assert_eq!(redact_home(message, Path::new("/")), message);
+    }
+
+    #[test]
+    fn parse_source_root_preserves_equals_in_path_and_redact_paths_orders_longest_first() {
+        let (h, p) = parse_source_root("codex=/synthetic/store/dir=with=equals/").unwrap();
+        assert_eq!(h, Harness::Codex);
+        assert_eq!(p, PathBuf::from("/synthetic/store/dir=with=equals/"));
+        assert!(parse_source_root("no-equals").is_err());
+        assert!(parse_source_root("=empty-harness").is_err());
+        assert!(parse_source_root("agy=").is_err());
+        assert!(parse_source_root("bogus=/tmp").is_err());
+
+        let bases = vec![
+            (PathBuf::from("/"), "<root>"),
+            (PathBuf::from("/work/prefix/"), "<home>"),
+            (PathBuf::from("/work/prefix/sub/"), "<source-root>"),
+        ];
+        let msg = "read/write missing at /work/prefix/sub/conversation_summaries.db and /work/prefix/.codex";
+        let redacted = redact_paths(msg, &bases);
+        assert_eq!(
+            redacted,
+            "read/write missing at <source-root>/conversation_summaries.db and <home>/.codex"
+        );
+        assert_eq!(
+            redact_paths(
+                "unrelated /other/path diagnostic",
+                &[(PathBuf::from("/"), "<root>")]
+            ),
+            "unrelated /other/path diagnostic"
+        );
     }
 
     #[test]

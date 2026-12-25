@@ -2,6 +2,7 @@
 //! with unified end-to-end `remaining_scan` byte accounting.
 
 use crate::cursor::{encode_cursor, sha256_hex, CursorAnchor, CursorPayload};
+use crate::scrub::clamp_optional_identifier;
 use crate::{
     encode_seq, estimate_item_json_bytes, materialize_raw_block, now_rfc3339, push_warning,
     PageMode, PageReadStats, PageStop, RawTurnBlock, TranscriptError, TranscriptItem,
@@ -9,6 +10,7 @@ use crate::{
     MAX_PRIMARY_POS, MAX_SUB_ITEMS_PER_RECORD, SESSION_TRANSCRIPT_PAGE_CONTRACT,
 };
 use crowprims_sessions::SessionRecord;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -20,10 +22,351 @@ const CHUNK_BYTES: usize = 65_536;
 /// skipped with `malformed_item_skipped`.
 const MAX_JSONL_LINE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Debug, Clone, Default)]
+pub(crate) enum JsonlToolPairing {
+    #[default]
+    None,
+    OfferToolCalls(Vec<String>),
+    ConsumeNextToolCall,
+    Reset,
+}
+
+#[derive(Default)]
 pub(crate) struct ParsedJsonlLine {
     pub(crate) discovered_title: Option<String>,
     pub(crate) blocks: Vec<RawTurnBlock>,
     pub(crate) malformed: bool,
+    pub(crate) tool_pairing: JsonlToolPairing,
+}
+
+struct LinePairingEvent {
+    line_offset: u64,
+    pairing: JsonlToolPairing,
+}
+
+fn apply_forward_tool_pairing(
+    pending_tools: &mut VecDeque<String>,
+    pairing: JsonlToolPairing,
+    blocks: &mut [RawTurnBlock],
+) {
+    match pairing {
+        JsonlToolPairing::None => {}
+        JsonlToolPairing::Reset => pending_tools.clear(),
+        JsonlToolPairing::OfferToolCalls(names) => {
+            pending_tools.clear();
+            pending_tools.extend(names);
+        }
+        JsonlToolPairing::ConsumeNextToolCall => {
+            if let Some(inherited) = pending_tools.pop_front() {
+                for block in blocks {
+                    if let RawTurnBlock::ToolResult { tool_name, .. } = block {
+                        if tool_name.is_none() {
+                            *tool_name = Some(inherited);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn apply_chronological_pairing_to_items(
+    mut events: Vec<LinePairingEvent>,
+    items: &mut [EmittedJsonlItem],
+) {
+    if events.is_empty() || items.is_empty() {
+        return;
+    }
+    events.sort_by_key(|ev| ev.line_offset);
+    let mut pending_tools: VecDeque<String> = VecDeque::new();
+    let mut assigned_by_line: HashMap<u64, String> = HashMap::new();
+    let mut last_offset: Option<u64> = None;
+    for ev in events {
+        if last_offset == Some(ev.line_offset) {
+            continue;
+        }
+        last_offset = Some(ev.line_offset);
+        match ev.pairing {
+            JsonlToolPairing::None => {}
+            JsonlToolPairing::Reset => pending_tools.clear(),
+            JsonlToolPairing::OfferToolCalls(names) => {
+                pending_tools.clear();
+                pending_tools.extend(names);
+            }
+            JsonlToolPairing::ConsumeNextToolCall => {
+                if let Some(inherited) = pending_tools.pop_front() {
+                    if let Some(clamped) = clamp_optional_identifier(Some(&inherited), 256) {
+                        assigned_by_line.insert(ev.line_offset, clamped);
+                    }
+                }
+            }
+        }
+    }
+    if assigned_by_line.is_empty() {
+        return;
+    }
+    for entry in items {
+        if let TranscriptItem::ToolResult { tool_name, .. } = &mut entry.item {
+            if tool_name.is_none() {
+                if let Some(inherited) = assigned_by_line.get(&entry.line_offset) {
+                    *tool_name = Some(inherited.clone());
+                }
+            }
+        }
+    }
+}
+
+enum BackwardSeedOutcome {
+    Complete,
+    StoppedByCaller,
+    BudgetClipped,
+}
+
+fn assemble_backward_line(
+    head_piece: &[u8],
+    carry_pieces_rev: &[Vec<u8>],
+    carry_total_len: usize,
+    carry_overflowed: bool,
+) -> Option<Vec<u8>> {
+    if carry_overflowed {
+        return None;
+    }
+    let total = head_piece.len().saturating_add(carry_total_len);
+    if total > MAX_JSONL_LINE_BUFFER_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(head_piece);
+    for piece in carry_pieces_rev.iter().rev() {
+        out.extend_from_slice(piece);
+    }
+    Some(out)
+}
+
+/// Lazily recover FIFO tool-call names across a `Forward` / `After` cursor
+/// boundary strictly when the first non-whitespace line at `start_offset > 0`
+/// is a `ConsumeNextToolCall` record. Walks backward in `4 KiB` slices up to
+/// half of `remaining_scan` (reusing `effective_head` for free when overlapping,
+/// assembling multi-chunk lines in `O(N)` linear time, and polling `stop` per
+/// slice) until hitting the nearest non-whitespace non-`ConsumeNextToolCall`
+/// line: if that line is `OfferToolCalls(names)`, drops the intermediate
+/// consumed count and seeds `pending_tools`; if the backward allowance runs out
+/// before reaching byte `0` or a resolving boundary, returns
+/// `BackwardSeedOutcome::BudgetClipped`.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn seed_resumed_tool_pairing_backward<F>(
+    file: &mut File,
+    path: &Path,
+    effective_head: &[u8],
+    remaining_scan: &mut usize,
+    stop: Option<&PageStop<'_>>,
+    start_offset: u64,
+    pending_tools: &mut VecDeque<String>,
+    parse_line: &mut F,
+) -> Result<BackwardSeedOutcome, TranscriptError>
+where
+    F: FnMut(&[u8], u64) -> ParsedJsonlLine,
+{
+    const BACKWARD_PAIRING_STEP: usize = 4_096;
+
+    if start_offset == 0 {
+        return Ok(BackwardSeedOutcome::Complete);
+    }
+    let head_end = u64::try_from(effective_head.len()).unwrap_or(0);
+    let max_backward_charge = (*remaining_scan) / 2;
+    let mut backward_allowance = max_backward_charge;
+    let uncached_before = start_offset.saturating_sub(head_end);
+    let allow_u64 = u64::try_from(backward_allowance).unwrap_or(u64::MAX);
+    let scan_floor = if uncached_before <= allow_u64 {
+        0_u64
+    } else if backward_allowance <= 1 {
+        start_offset
+    } else {
+        start_offset.saturating_sub(allow_u64 - 1)
+    };
+
+    let mut pos = start_offset;
+    let mut carry_pieces_rev: Vec<Vec<u8>> = Vec::new();
+    let mut carry_total_len: usize = 0;
+    let mut carry_overflowed = false;
+    let mut carry_has_line = false;
+    let mut prior_consumed: usize = 0;
+
+    let eval_prev_line = |raw_opt: Option<&[u8]>,
+                          line_off: u64,
+                          consumed: &mut usize,
+                          out_queue: &mut VecDeque<String>,
+                          parser: &mut F|
+     -> bool {
+        let Some(raw) = raw_opt else {
+            return true; // overflowed line resets pairing -> stop
+        };
+        let trimmed = trim_cr(raw);
+        if trimmed.iter().all(u8::is_ascii_whitespace) {
+            return false; // ignore blank line, keep scanning backward
+        }
+        let parsed = parser(trimmed, line_off);
+        if parsed.malformed {
+            return true;
+        }
+        match parsed.tool_pairing {
+            JsonlToolPairing::ConsumeNextToolCall => {
+                *consumed = consumed.saturating_add(1);
+                false
+            }
+            JsonlToolPairing::OfferToolCalls(names) => {
+                out_queue.clear();
+                out_queue.extend(names.into_iter().skip(*consumed));
+                true
+            }
+            JsonlToolPairing::Reset | JsonlToolPairing::None => true,
+        }
+    };
+
+    while pos > scan_floor {
+        if stop.is_some_and(PageStop::should_stop) {
+            return Ok(BackwardSeedOutcome::StoppedByCaller);
+        }
+        let slice_len = u64::try_from(BACKWARD_PAIRING_STEP)
+            .unwrap_or(4_096)
+            .min(pos - scan_floor);
+        let chunk_start = pos - slice_len;
+        let slice_usize = usize::try_from(slice_len).unwrap_or(0);
+        let before_allowance = backward_allowance;
+        let Some(buf) = read_exact_range_budgeted(
+            file,
+            path,
+            effective_head,
+            chunk_start,
+            slice_usize,
+            &mut backward_allowance,
+        )?
+        else {
+            *remaining_scan = remaining_scan.saturating_sub(before_allowance);
+            return Ok(BackwardSeedOutcome::BudgetClipped);
+        };
+        *remaining_scan = remaining_scan.saturating_sub(before_allowance - backward_allowance);
+
+        let mut seg_end = slice_usize;
+        for idx in (0..slice_usize).rev() {
+            if buf[idx] == b'\n' {
+                if seg_end == slice_usize {
+                    if carry_has_line {
+                        let head_piece = &buf[idx + 1..slice_usize];
+                        let lstart = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                        let complete = assemble_backward_line(
+                            head_piece,
+                            &carry_pieces_rev,
+                            carry_total_len,
+                            carry_overflowed,
+                        );
+                        if eval_prev_line(
+                            complete.as_deref(),
+                            lstart,
+                            &mut prior_consumed,
+                            pending_tools,
+                            parse_line,
+                        ) {
+                            return Ok(BackwardSeedOutcome::Complete);
+                        }
+                    }
+                    carry_pieces_rev.clear();
+                    carry_total_len = 0;
+                    carry_overflowed = false;
+                } else {
+                    let lstart = chunk_start + u64::try_from(idx + 1).unwrap_or(0);
+                    let slice = &buf[idx + 1..seg_end];
+                    let line_opt = (slice.len() <= MAX_JSONL_LINE_BUFFER_BYTES).then_some(slice);
+                    if eval_prev_line(
+                        line_opt,
+                        lstart,
+                        &mut prior_consumed,
+                        pending_tools,
+                        parse_line,
+                    ) {
+                        return Ok(BackwardSeedOutcome::Complete);
+                    }
+                }
+                seg_end = idx;
+                carry_has_line = true;
+            }
+        }
+
+        let prefix = &buf[..seg_end];
+        if seg_end == slice_usize {
+            if pos == start_offset {
+                carry_has_line = true;
+            }
+            if !carry_overflowed && !prefix.is_empty() {
+                if carry_total_len.saturating_add(prefix.len()) <= MAX_JSONL_LINE_BUFFER_BYTES {
+                    carry_total_len += prefix.len();
+                    carry_pieces_rev.push(prefix.to_vec());
+                } else {
+                    carry_pieces_rev.clear();
+                    carry_total_len = 0;
+                    carry_overflowed = true;
+                }
+            }
+        } else {
+            carry_has_line = true;
+            carry_pieces_rev.clear();
+            carry_total_len = 0;
+            if prefix.len() <= MAX_JSONL_LINE_BUFFER_BYTES {
+                if !prefix.is_empty() {
+                    carry_total_len = prefix.len();
+                    carry_pieces_rev.push(prefix.to_vec());
+                }
+                carry_overflowed = false;
+            } else {
+                carry_overflowed = true;
+            }
+        }
+        pos = chunk_start;
+    }
+
+    if pos == scan_floor && carry_has_line {
+        let floor_is_line_start = if scan_floor == 0 {
+            true
+        } else {
+            let before_allowance = backward_allowance;
+            if let Some(prev) = read_exact_range_budgeted(
+                file,
+                path,
+                effective_head,
+                scan_floor - 1,
+                1,
+                &mut backward_allowance,
+            )? {
+                *remaining_scan =
+                    remaining_scan.saturating_sub(before_allowance - backward_allowance);
+                prev[0] == b'\n'
+            } else {
+                false
+            }
+        };
+        if floor_is_line_start {
+            let complete =
+                assemble_backward_line(&[], &carry_pieces_rev, carry_total_len, carry_overflowed);
+            if eval_prev_line(
+                complete.as_deref(),
+                scan_floor,
+                &mut prior_consumed,
+                pending_tools,
+                parse_line,
+            ) {
+                return Ok(BackwardSeedOutcome::Complete);
+            }
+            if scan_floor == 0 {
+                return Ok(BackwardSeedOutcome::Complete);
+            }
+        }
+    }
+    if scan_floor > 0 {
+        Ok(BackwardSeedOutcome::BudgetClipped)
+    } else {
+        Ok(BackwardSeedOutcome::Complete)
+    }
 }
 
 #[derive(Clone)]
@@ -480,6 +823,8 @@ where
     let head_end = (u64::try_from(effective_head.len()).unwrap_or(0)).min(eof);
     let mut disk_seeked = false;
     let mut lines_seen: usize = 0;
+    let mut pending_tools: VecDeque<String> = VecDeque::new();
+    let mut need_resume_pairing_check = start_offset > 0;
 
     'scan: while cursor_pos < eof {
         if stop.is_some_and(PageStop::should_stop) {
@@ -545,6 +890,14 @@ where
                 }
                 let next_line_offset = cursor_pos + u64::try_from(idx + 1).unwrap_or(0);
                 let keep_going = process_completed_forward_line(
+                    file,
+                    path,
+                    effective_head,
+                    remaining_scan,
+                    stop,
+                    stats,
+                    &mut disk_seeked,
+                    &mut need_resume_pairing_check,
                     driver,
                     &line_buf,
                     line_overflowed,
@@ -555,13 +908,14 @@ where
                     limits,
                     &mut title,
                     &mut emitted,
+                    &mut pending_tools,
                     &mut page_bytes,
                     &mut page_truncated,
                     &mut has_more,
                     warnings,
                     warnings_truncated,
                     parse_line,
-                );
+                )?;
                 line_buf.clear();
                 line_overflowed = false;
                 line_start_offset = next_line_offset;
@@ -606,6 +960,14 @@ where
 
     if (!line_buf.is_empty() || line_overflowed) && cursor_pos == eof {
         let _ = process_completed_forward_line(
+            file,
+            path,
+            effective_head,
+            remaining_scan,
+            stop,
+            stats,
+            &mut disk_seeked,
+            &mut need_resume_pairing_check,
             driver,
             &line_buf,
             line_overflowed,
@@ -616,13 +978,14 @@ where
             limits,
             &mut title,
             &mut emitted,
+            &mut pending_tools,
             &mut page_bytes,
             &mut page_truncated,
             &mut has_more,
             warnings,
             warnings_truncated,
             parse_line,
-        );
+        )?;
     }
 
     let next_cursor = if let Some(last) = emitted.last() {
@@ -654,6 +1017,14 @@ where
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn process_completed_forward_line<F>(
+    file: &mut File,
+    path: &Path,
+    effective_head: &[u8],
+    remaining_scan: &mut usize,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
+    disk_seeked: &mut bool,
+    need_resume_pairing_check: &mut bool,
     driver: &'static str,
     raw_line: &[u8],
     line_overflowed: bool,
@@ -664,22 +1035,25 @@ fn process_completed_forward_line<F>(
     limits: TranscriptLimits,
     title: &mut Option<String>,
     emitted: &mut Vec<EmittedJsonlItem>,
+    pending_tools: &mut VecDeque<String>,
     page_bytes: &mut usize,
     page_truncated: &mut bool,
     has_more: &mut bool,
     warnings: &mut Vec<TranscriptWarning>,
     warnings_truncated: &mut bool,
     parse_line: &mut F,
-) -> bool
+) -> Result<bool, TranscriptError>
 where
     F: FnMut(&[u8], u64) -> ParsedJsonlLine,
 {
     if line_start_offset > MAX_PRIMARY_POS {
         *page_truncated = true;
         *has_more = true;
-        return false;
+        return Ok(false);
     }
     if line_overflowed {
+        *need_resume_pairing_check = false;
+        pending_tools.clear();
         push_warning(
             warnings,
             warnings_truncated,
@@ -687,19 +1061,21 @@ where
             TranscriptWarningCode::MalformedItemSkipped,
             "skipped JSONL line exceeding 8 MiB single-line parse bound",
         );
-        return true;
+        return Ok(true);
     }
     let trimmed = trim_cr(raw_line);
     if trimmed.iter().all(u8::is_ascii_whitespace) {
-        return true;
+        return Ok(true);
     }
-    let parsed = parse_line(trimmed, line_start_offset);
+    let check_resume_seed = std::mem::replace(need_resume_pairing_check, false);
+    let mut parsed = parse_line(trimmed, line_start_offset);
     if title.is_none() {
         if let Some(t) = parsed.discovered_title {
             *title = Some(t);
         }
     }
     if parsed.malformed {
+        pending_tools.clear();
         push_warning(
             warnings,
             warnings_truncated,
@@ -707,8 +1083,37 @@ where
             TranscriptWarningCode::MalformedItemSkipped,
             "skipped malformed JSONL transcript record",
         );
-        return true;
+        return Ok(true);
     }
+    if check_resume_seed
+        && line_start_offset > 0
+        && matches!(parsed.tool_pairing, JsonlToolPairing::ConsumeNextToolCall)
+    {
+        let seed_outcome = seed_resumed_tool_pairing_backward(
+            file,
+            path,
+            effective_head,
+            remaining_scan,
+            stop,
+            line_start_offset,
+            pending_tools,
+            parse_line,
+        )?;
+        *disk_seeked = false;
+        match seed_outcome {
+            BackwardSeedOutcome::Complete => {}
+            BackwardSeedOutcome::StoppedByCaller => {
+                stats.stopped_by_caller = true;
+                *page_truncated = true;
+                *has_more = true;
+                return Ok(false);
+            }
+            BackwardSeedOutcome::BudgetClipped => {
+                *page_truncated = true;
+            }
+        }
+    }
+    apply_forward_tool_pairing(pending_tools, parsed.tool_pairing, &mut parsed.blocks);
     let total_blocks = parsed.blocks.len();
     let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));
     if total_blocks > capped_len {
@@ -729,7 +1134,7 @@ where
         let Some(seq) = encode_seq(line_start_offset, u64::from(sub_ord)) else {
             *page_truncated = true;
             *has_more = true;
-            return false;
+            return Ok(false);
         };
         if skip_through_seq.is_some_and(|floor| seq <= floor) {
             continue;
@@ -742,12 +1147,12 @@ where
         {
             *page_truncated = true;
             *has_more = true;
-            return false;
+            return Ok(false);
         }
         if emitted.is_empty() && page_bytes.saturating_add(item_bytes) > limits.max_page_bytes {
             *page_truncated = true;
             *has_more = true;
-            return false;
+            return Ok(false);
         }
         *page_bytes += item_bytes;
         let has_more_on_same_line = (ord_idx + 1) < capped_len;
@@ -766,10 +1171,10 @@ where
         if emitted.len() == limits.max_items && has_more_on_same_line {
             *page_truncated = true;
             *has_more = true;
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -816,6 +1221,7 @@ where
     let mut carry_terminated = false;
     let mut pos = eof;
     let mut rev_items: Vec<EmittedJsonlItem> = Vec::new();
+    let mut pairing_events: Vec<LinePairingEvent> = Vec::new();
     let mut earlier_exists = scan_floor > 0;
 
     while pos > scan_floor {
@@ -858,6 +1264,7 @@ where
                             limits,
                             title,
                             &mut rev_items,
+                            &mut pairing_events,
                             &mut page_truncated,
                             warnings,
                             warnings_truncated,
@@ -880,6 +1287,7 @@ where
                         limits,
                         title,
                         &mut rev_items,
+                        &mut pairing_events,
                         &mut page_truncated,
                         warnings,
                         warnings_truncated,
@@ -957,6 +1365,7 @@ where
                 limits,
                 title,
                 &mut rev_items,
+                &mut pairing_events,
                 &mut page_truncated,
                 warnings,
                 warnings_truncated,
@@ -969,6 +1378,8 @@ where
             earlier_exists = true;
         }
     }
+
+    apply_chronological_pairing_to_items(pairing_events, &mut rev_items);
 
     if rev_items.len() > effective_n {
         earlier_exists = true;
@@ -1051,6 +1462,7 @@ fn collect_tail_line<F>(
     limits: TranscriptLimits,
     title: &mut Option<String>,
     rev_items: &mut Vec<EmittedJsonlItem>,
+    pairing_events: &mut Vec<LinePairingEvent>,
     page_truncated: &mut bool,
     warnings: &mut Vec<TranscriptWarning>,
     warnings_truncated: &mut bool,
@@ -1063,6 +1475,10 @@ fn collect_tail_line<F>(
         return;
     }
     let Some(raw_line) = raw_line_opt else {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start_offset,
+            pairing: JsonlToolPairing::Reset,
+        });
         push_warning(
             warnings,
             warnings_truncated,
@@ -1083,6 +1499,10 @@ fn collect_tail_line<F>(
         }
     }
     if parsed.malformed {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start_offset,
+            pairing: JsonlToolPairing::Reset,
+        });
         push_warning(
             warnings,
             warnings_truncated,
@@ -1091,6 +1511,12 @@ fn collect_tail_line<F>(
             "skipped malformed JSONL transcript record",
         );
         return;
+    }
+    if !matches!(parsed.tool_pairing, JsonlToolPairing::None) {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start_offset,
+            pairing: parsed.tool_pairing,
+        });
     }
     let total_blocks = parsed.blocks.len();
     let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));
@@ -1181,6 +1607,7 @@ where
     // Fast path when the entire file fits within `effective_head` + `remaining_scan`.
     if uncached_total <= budget_u64 {
         let mut all: Vec<EmittedJsonlItem> = Vec::new();
+        let mut pairing_events: Vec<LinePairingEvent> = Vec::new();
         let mut page_truncated = false;
         let mut chunk = vec![0_u8; CHUNK_BYTES];
         let mut line_buf: Vec<u8> = Vec::new();
@@ -1251,6 +1678,7 @@ where
                         limits,
                         title,
                         &mut all,
+                        &mut pairing_events,
                         &mut page_truncated,
                         warnings,
                         warnings_truncated,
@@ -1287,12 +1715,15 @@ where
                 limits,
                 title,
                 &mut all,
+                &mut pairing_events,
                 &mut page_truncated,
                 warnings,
                 warnings_truncated,
                 parse_line,
             );
         }
+
+        apply_chronological_pairing_to_items(pairing_events, &mut all);
 
         let (selected, exact_match, window_clipped, has_more_after) =
             crate::select_around_window(&all, target_seq, limits, |e| &e.item);
@@ -1367,6 +1798,7 @@ where
         usize::try_from(target_offset.saturating_sub(head_end)).unwrap_or(usize::MAX);
 
     let mut forward_items: Vec<EmittedJsonlItem> = Vec::new();
+    let mut around_pairing_events: Vec<LinePairingEvent> = Vec::new();
     let mut page_truncated = false;
     let mut newer_truncated = false;
     let mut chunk = vec![0_u8; CHUNK_BYTES];
@@ -1516,6 +1948,7 @@ where
                     limits,
                     title,
                     &mut forward_items,
+                    &mut around_pairing_events,
                     &mut page_truncated,
                     warnings,
                     warnings_truncated,
@@ -1566,6 +1999,7 @@ where
             limits,
             title,
             &mut forward_items,
+            &mut around_pairing_events,
             &mut page_truncated,
             warnings,
             warnings_truncated,
@@ -1644,6 +2078,7 @@ where
                                 limits,
                                 title,
                                 &mut older_rev_items,
+                                &mut around_pairing_events,
                                 &mut page_truncated,
                                 warnings,
                                 warnings_truncated,
@@ -1667,6 +2102,7 @@ where
                             limits,
                             title,
                             &mut older_rev_items,
+                            &mut around_pairing_events,
                             &mut page_truncated,
                             warnings,
                             warnings_truncated,
@@ -1746,6 +2182,7 @@ where
                     limits,
                     title,
                     &mut older_rev_items,
+                    &mut around_pairing_events,
                     &mut page_truncated,
                     warnings,
                     warnings_truncated,
@@ -1760,6 +2197,7 @@ where
     older_rev_items.reverse();
     let mut all = older_rev_items;
     all.extend(forward_items);
+    apply_chronological_pairing_to_items(around_pairing_events, &mut all);
 
     let (selected, exact_match, window_clipped, has_more_after) =
         crate::select_around_window(&all, target_seq, limits, |e| &e.item);
@@ -1806,6 +2244,7 @@ fn append_around_line<F>(
     limits: TranscriptLimits,
     title: &mut Option<String>,
     all: &mut Vec<EmittedJsonlItem>,
+    pairing_events: &mut Vec<LinePairingEvent>,
     page_truncated: &mut bool,
     warnings: &mut Vec<TranscriptWarning>,
     warnings_truncated: &mut bool,
@@ -1818,6 +2257,10 @@ fn append_around_line<F>(
         return;
     }
     if line_overflowed {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start,
+            pairing: JsonlToolPairing::Reset,
+        });
         push_warning(
             warnings,
             warnings_truncated,
@@ -1838,6 +2281,10 @@ fn append_around_line<F>(
         }
     }
     if parsed.malformed {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start,
+            pairing: JsonlToolPairing::Reset,
+        });
         push_warning(
             warnings,
             warnings_truncated,
@@ -1846,6 +2293,12 @@ fn append_around_line<F>(
             "skipped malformed JSONL transcript record",
         );
         return;
+    }
+    if !matches!(parsed.tool_pairing, JsonlToolPairing::None) {
+        pairing_events.push(LinePairingEvent {
+            line_offset: line_start,
+            pairing: parsed.tool_pairing,
+        });
     }
     let total_blocks = parsed.blocks.len();
     let capped_len = total_blocks.min(usize::try_from(MAX_SUB_ITEMS_PER_RECORD).unwrap_or(4096));

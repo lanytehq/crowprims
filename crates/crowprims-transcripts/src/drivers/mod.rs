@@ -133,9 +133,10 @@ pub(crate) fn dispatch_read_page(
     validated_cursor: Option<&CursorPayload>,
     stop: Option<&PageStop<'_>>,
     stats: &mut PageReadStats,
+    agy_batch: Option<&agy::AgySummaryBatch>,
 ) -> Result<TranscriptPage, TranscriptError> {
     match request.harness {
-        Harness::Agy => agy::read_page(request, validated_cursor, stop, stats),
+        Harness::Agy => agy::read_page(request, validated_cursor, stop, stats, agy_batch),
         Harness::OpenCode => opencode::read_page(request, validated_cursor, stop, stats),
         Harness::Grok => {
             if let Some(page) = grok_sqlite::try_read_page(request, validated_cursor, stop, stats)?

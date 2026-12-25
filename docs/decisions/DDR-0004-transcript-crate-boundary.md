@@ -179,24 +179,36 @@ ancestors plus `O_NOFOLLOW` leaf opens:
      fabricating an `available` page for an unverified session, and is recorded
      by multi-session `search_text` as a bounded scan cap (`bytes_capped_sessions`)
      with a content-free warning. Scan limits act as bounded work budgets rather
-     than byte-exact source counters: any clipped searched text is always
-     flagged, while byte charges for fixed metadata probes are approximate.
-  5. Write **zero** files, staging directories, temporary sort spills, hard
-     links, or sidecars anywhere on disk: `SQLite` stores open directly on the
+     than byte-exact source counters: any clipped searched or timestamp/metadata
+     summary text (including Agy `last_modified_time`, `title`, and
+     `workspace_uris`) is always flagged, and all three `SQLite` transcript
+     drivers (`agy-sqlite-v1`, `opencode-sqlite-v2`, and `grok-sqlite-v1`)
+     enforce a uniform 32-byte catalog-probe floor (`initial_budget < 32` fails
+     closed with `SQLITE_INTERRUPT` and `budget_exhausted`).
+  5. Write **zero** staging directories, temporary sort spills, hard links, or
+     `-shm` sidecars anywhere on disk: `SQLite` stores open directly on the
      real path through `crowprims_store::open_readonly_wal_sqlite_with_timeout`
      with **zero** raw descriptors/handles of ours on `<db>`, `-wal`, `-shm`, or
      `-journal` on both Unix and Windows (avoiding same-process POSIX `fcntl`
      lock-drop hazards without link-count or fd-table machinery). `?immutable=1`
      is used **only** when `-shm` is absent (`wal_len` absent or `0` bytes and
-     `journal_len` absent or `0` bytes); whenever both `-wal` (including a
-     `0`-byte `-wal` immediately after a live writer's `TRUNCATE` checkpoint or
-     pre-first-write `BEGIN IMMEDIATE`) and `-shm` exist, the store opens via
-     `?mode=ro&readonly_shm=1` so WAL read locks coordinate with live writers
-     while `-shm` is never opened read-write, created, truncated, or extended;
-     incomplete sidecar pairs (non-empty `-wal` missing `-shm`, or orphaned
-     `-shm` missing `-wal`) and non-empty rollback `-journal` files are refused
-     before `sqlite3_open_v2` so no `-shm` or `-wal` synthesis or journal
-     recovery ever touches disk. Regular files open through
+     `journal_len` absent or `0` bytes, writing zero files under all conditions);
+     whenever both `-wal` (including a `0`-byte `-wal` immediately after a live
+     writer's `TRUNCATE` checkpoint or pre-first-write `BEGIN IMMEDIATE`) and
+     `-shm` exist, the store opens via `?mode=ro&readonly_shm=1` so WAL read
+     locks coordinate with live writers while `-shm` is never opened read-write,
+     created, truncated, or extended; incomplete sidecar pairs (non-empty `-wal`
+     missing `-shm`, or orphaned `-shm` missing `-wal`) and non-empty rollback
+     `-journal` files are refused before `sqlite3_open_v2` so hot-journal
+     recovery and `-shm` synthesis never touch disk (with a narrow upstream
+     `sqlite3WalOpen` sub-millisecond race residual noted in Recorded Residual 4).
+     When a concurrent live writer checkpoints or opens/closes `-wal`/`-shm`
+     mid-open while directory and database identity remain regular and unchanged,
+     `open_readonly_wal_sqlite_with_timeout` and
+     `AdmittedDir::open_sqlite_leaf_250ms` perform one bounded `10 ms` retry
+     before returning `SourceChangedDuringRead`, while symlinks, reparse points,
+     non-regular files, and directory/database swaps fail closed immediately
+     without retry. Regular files open through
      `crowprims_store::open_regular_nofollow`. When directory or file identity
      changes mid-open, the reader returns `SourceChangedDuringRead` (or
      `UnsafeSource` on a planted symlink, reparse point, or non-regular file;
@@ -214,6 +226,18 @@ ancestors plus `O_NOFOLLOW` leaf opens:
      boundary above; no `st_nlink == 1` restriction is imposed, so concurrent
      multi-process readers and user/backup hard-linked store files remain
      supported.
+  4. Under `[workspace.lints.rust] unsafe_code = "forbid"` (no custom `unsafe`
+     C `sqlite3_vfs` shim) and zero caller-owned descriptors on `<db>`, upstream
+     SQLite's built-in VFS implements `readonly_shm=1` (never creating `-shm`)
+     but has no `readonly_wal=1` URI flag. Stage 1 post-open sidecar verification
+     drops `?mode=ro&readonly_shm=1` connections before `lockBtree` (`0` sidecars)
+     if a writer unlinked `-wal`/`-shm` before or during `sqlite3_open_v2`; if a
+     same-UID writer unlinks `-wal`/`-shm` strictly in the sub-millisecond
+     post-Stage-1 / pre-`SHARED_LOCK` window before `PRAGMA schema_version;`
+     locks `<db>`, upstream `sqlite3WalOpen` can create an empty `0`-byte `-wal`
+     before `readonly_shm=1` refuses `-shm` (`<db>` and `-shm` untouched), and
+     the single `10 ms` retry re-admits `<db>` cleanly via `?immutable=1`
+     without unlinking files in the store directory.
 
 ## Consequences
 

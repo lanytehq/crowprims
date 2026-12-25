@@ -300,16 +300,14 @@ fn verify_codex_line1_on_handle(
 fn parse_codex_line(line: &[u8]) -> ParsedJsonlLine {
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(line) else {
         return ParsedJsonlLine {
-            discovered_title: None,
-            blocks: Vec::new(),
             malformed: true,
+            ..ParsedJsonlLine::default()
         };
     };
     let Some(top_type) = obj.get("type").and_then(Value::as_str) else {
         return ParsedJsonlLine {
-            discovered_title: None,
-            blocks: Vec::new(),
             malformed: true,
+            ..ParsedJsonlLine::default()
         };
     };
     let timestamp = obj
@@ -344,9 +342,8 @@ fn parse_codex_line(line: &[u8]) -> ParsedJsonlLine {
     }
 
     ParsedJsonlLine {
-        discovered_title: None,
         blocks,
-        malformed: false,
+        ..ParsedJsonlLine::default()
     }
 }
 

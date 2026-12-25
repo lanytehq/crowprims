@@ -13,7 +13,7 @@ use crate::drivers::{
     scrub_optional_title,
 };
 use crate::fs_pinned::AdmittedDir;
-use crate::jsonl::{paginate_jsonl_file, ParsedJsonlLine};
+use crate::jsonl::{paginate_jsonl_file, JsonlToolPairing, ParsedJsonlLine};
 use crate::scrub::decode_utf8_byte_prefix;
 use crate::{
     now_rfc3339, parse_rfc3339_normalized, system_time_to_rfc3339, PageMode, PageReadStats,
@@ -24,14 +24,30 @@ use crowprims_sessions::{Compatibility, Harness, MetadataProvenance, SourceKind}
 use percent_encoding::percent_decode_str;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const DRIVER_ID: &str = "agy-sqlite-v1";
 const MAX_SUMMARY_FIELD_BYTES: usize = 65_536;
+const MIN_SQLITE_ROW_OVERHEAD: usize = 32;
+const AGY_BATCH_CHUNK_SESSIONS: usize = 32;
 /// All 25 Unicode `White_Space` scalar values matched by Rust `str::trim()`.
 const UNICODE_WHITESPACE_CHARS: &str = "\t\n\x0B\x0C\r \u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\
 \u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\
 \u{202F}\u{205F}\u{3000}";
+const SQL_LOOKUP_AGY_SUMMARY: &str = "SELECT COALESCE(length(CAST(title AS BLOB)), 0), \
+            substr(CAST(title AS BLOB), 1, ?1), \
+            COALESCE(length(CAST(workspace_uris AS BLOB)), 0), \
+            substr(CAST(workspace_uris AS BLOB), 1, ?2), \
+            COALESCE(length(CAST(last_modified_time AS BLOB)), 0), \
+            substr(CAST(last_modified_time AS BLOB), 1, ?3), \
+            typeof(nesting_depth), \
+            CASE WHEN typeof(nesting_depth) = 'integer' THEN nesting_depth ELSE -1 END, \
+            COALESCE(length(TRIM(CAST(COALESCE(parent_conversation_id, '') AS TEXT), ?5)), 0), \
+            COALESCE(length(CAST(COALESCE(parent_conversation_id, '') AS BLOB)), 0) \
+     FROM conversation_summaries \
+     WHERE conversation_id = ?4 \
+     LIMIT 1";
 type AgySummaryRow = (
     usize,
     Option<Vec<u8>>,
@@ -45,6 +61,504 @@ type AgySummaryRow = (
     usize,
 );
 
+#[derive(Clone, Copy)]
+enum TerminalAgyOpenError {
+    UnsafeSource,
+    SourceChangedDuringRead,
+    IoOther,
+    SqliteOther,
+}
+
+impl TerminalAgyOpenError {
+    fn from_err(err: &TranscriptError) -> Option<(PathBuf, Self)> {
+        match err {
+            TranscriptError::UnsafeSource { path } => Some((path.clone(), Self::UnsafeSource)),
+            TranscriptError::SourceChangedDuringRead { path } => {
+                Some((path.clone(), Self::SourceChangedDuringRead))
+            }
+            TranscriptError::Io { path, .. } => Some((path.clone(), Self::IoOther)),
+            TranscriptError::Sqlite { path, .. } => Some((path.clone(), Self::SqliteOther)),
+            TranscriptError::InvalidRequest(_)
+            | TranscriptError::InvalidCursor(_)
+            | TranscriptError::SessionNotFound { .. } => None,
+        }
+    }
+
+    fn to_transcript_error(self, path: &Path) -> TranscriptError {
+        match self {
+            Self::UnsafeSource => TranscriptError::UnsafeSource {
+                path: path.to_path_buf(),
+            },
+            Self::SourceChangedDuringRead => TranscriptError::SourceChangedDuringRead {
+                path: path.to_path_buf(),
+            },
+            Self::IoOther => TranscriptError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::other("Agy summary store unreadable"),
+            },
+            Self::SqliteOther => TranscriptError::Sqlite {
+                path: path.to_path_buf(),
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                    Some("Agy summary store unreadable".to_owned()),
+                ),
+            },
+        }
+    }
+}
+
+enum AgyCachedLookup {
+    Present(AgySummaryRow),
+    Missing,
+    SqliteInterrupted,
+    TerminalError {
+        path: PathBuf,
+        kind: TerminalAgyOpenError,
+    },
+}
+
+struct AgyCachedEntry {
+    lookup: AgyCachedLookup,
+    precharged_bytes: usize,
+}
+
+enum AgyBatchState {
+    Uninitialized,
+    MissingStoreDir,
+    MissingSummariesOrTable {
+        store_dir: AdmittedDir,
+    },
+    TerminalError {
+        path: PathBuf,
+        kind: TerminalAgyOpenError,
+    },
+    Ready {
+        store_dir: AdmittedDir,
+        rows: HashMap<String, AgyCachedEntry>,
+        pending_terminal_error: Option<(PathBuf, TerminalAgyOpenError)>,
+        unreported_late_error: Option<(String, PathBuf, TerminalAgyOpenError)>,
+    },
+}
+
+/// Bounded, short-lived per-`search_text` cache of read-only Agy
+/// `conversation_summaries.db` rows (`<= 32` candidates per chunk, column
+/// projections capped by `min(max_bytes_per_session, remaining_row_budget)`,
+/// VDBE and cumulative row bytes bounded strictly by `remaining_total`,
+/// immediately returning fetched chunk bytes for aggregate charging, polling
+/// `PageStop` before and during fetch, and recording terminal errors so
+/// refused/broken stores are never re-opened `N` times).
+pub(crate) struct AgySummaryBatch {
+    state: AgyBatchState,
+}
+
+impl AgySummaryBatch {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: AgyBatchState::Uninitialized,
+        }
+    }
+
+    pub(crate) fn peek_precharged_bytes(&self, session_id: &str) -> usize {
+        if let AgyBatchState::Ready { ref rows, .. } = self.state {
+            if let Some(entry) = rows.get(session_id) {
+                return entry.precharged_bytes;
+            }
+        }
+        0
+    }
+
+    pub(crate) fn take_precharged_bytes(&mut self, session_id: &str) -> usize {
+        if let AgyBatchState::Ready { ref mut rows, .. } = self.state {
+            if let Some(entry) = rows.get_mut(session_id) {
+                return std::mem::take(&mut entry.precharged_bytes);
+            }
+        }
+        0
+    }
+
+    pub(crate) fn evict_session(&mut self, session_id: &str) {
+        if let AgyBatchState::Ready {
+            ref mut rows,
+            ref mut unreported_late_error,
+            ..
+        } = self.state
+        {
+            rows.remove(session_id);
+            if unreported_late_error
+                .as_ref()
+                .is_some_and(|(sid, _, _)| sid == session_id)
+            {
+                *unreported_late_error = None;
+            }
+        }
+    }
+
+    pub(crate) fn take_unreported_terminal_error(&mut self) -> Option<TranscriptError> {
+        if let AgyBatchState::Ready {
+            ref mut unreported_late_error,
+            ..
+        } = self.state
+        {
+            return unreported_late_error
+                .take()
+                .map(|(_, path, kind)| kind.to_transcript_error(&path));
+        }
+        None
+    }
+
+    /// Ensure `current_session_id`'s summary metadata is cached (plus bounded
+    /// lookahead drawn strictly from `remaining_total_bytes - current_session_budget`
+    /// so lookahead rows never cannibalize the current candidate's scan budget).
+    /// Returns `(fetched_chunk_bytes, stopped_before_current)`.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn ensure_session_loaded(
+        &mut self,
+        root: &TranscriptRoot,
+        current_session_id: &str,
+        upcoming_agy_ids: &[String],
+        max_remaining_inspections: usize,
+        max_remaining_results: usize,
+        max_bytes_per_session: usize,
+        remaining_total_bytes: usize,
+        stop: &PageStop<'_>,
+    ) -> (usize, bool) {
+        match &self.state {
+            AgyBatchState::MissingStoreDir
+            | AgyBatchState::MissingSummariesOrTable { .. }
+            | AgyBatchState::TerminalError { .. } => return (0, false),
+            AgyBatchState::Ready { rows, .. } if rows.contains_key(current_session_id) => {
+                return (0, false);
+            }
+            AgyBatchState::Ready {
+                pending_terminal_error: Some((path, kind)),
+                ..
+            } => {
+                self.state = AgyBatchState::TerminalError {
+                    path: path.clone(),
+                    kind: *kind,
+                };
+                return (0, false);
+            }
+            AgyBatchState::Uninitialized | AgyBatchState::Ready { .. } => {}
+        }
+        if stop.should_stop() {
+            return (0, true);
+        }
+
+        if matches!(self.state, AgyBatchState::Uninitialized) {
+            let store_dir = match open_agy_store_dir(root) {
+                Ok(Some(d)) => d,
+                Ok(None) => {
+                    self.state = AgyBatchState::MissingStoreDir;
+                    return (0, false);
+                }
+                Err(err) => {
+                    if let Some((path, kind)) = TerminalAgyOpenError::from_err(&err) {
+                        self.state = AgyBatchState::TerminalError { path, kind };
+                    }
+                    return (0, false);
+                }
+            };
+            match store_dir.check_optional_regular_leaf("conversation_summaries.db") {
+                Ok(true) => {
+                    self.state = AgyBatchState::Ready {
+                        store_dir,
+                        rows: HashMap::new(),
+                        pending_terminal_error: None,
+                        unreported_late_error: None,
+                    };
+                }
+                Ok(false) => {
+                    self.state = AgyBatchState::MissingSummariesOrTable { store_dir };
+                    return (0, false);
+                }
+                Err(err) => {
+                    if let Some((path, kind)) = TerminalAgyOpenError::from_err(&err) {
+                        self.state = AgyBatchState::TerminalError { path, kind };
+                    }
+                    return (0, false);
+                }
+            }
+        }
+        if stop.should_stop() {
+            return (0, true);
+        }
+
+        let AgyBatchState::Ready {
+            ref store_dir,
+            ref mut rows,
+            ref mut pending_terminal_error,
+            ref mut unreported_late_error,
+        } = self.state
+        else {
+            return (0, false);
+        };
+        rows.clear();
+
+        let summaries_db = store_dir.path().join("conversation_summaries.db");
+        if remaining_total_bytes < MIN_SQLITE_ROW_OVERHEAD {
+            rows.insert(
+                current_session_id.to_owned(),
+                AgyCachedEntry {
+                    lookup: AgyCachedLookup::SqliteInterrupted,
+                    precharged_bytes: remaining_total_bytes,
+                },
+            );
+            return (remaining_total_bytes, false);
+        }
+
+        let mut conn = match store_dir.open_sqlite_leaf_250ms("conversation_summaries.db") {
+            Ok(c) => c,
+            Err(err) => {
+                if let Some((path, kind)) = TerminalAgyOpenError::from_err(&err) {
+                    self.state = AgyBatchState::TerminalError { path, kind };
+                }
+                return (0, false);
+            }
+        };
+        conn.install_scan_budget(remaining_total_bytes);
+
+        let has_table: bool = match conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries')",
+            [],
+            |r| r.get(0),
+        ) {
+            Ok(v) => v,
+            Err(source) => {
+                drop(conn);
+                if is_sqlite_interrupt_source(&source) {
+                    let charge = MIN_SQLITE_ROW_OVERHEAD.min(remaining_total_bytes);
+                    rows.insert(
+                        current_session_id.to_owned(),
+                        AgyCachedEntry {
+                            lookup: AgyCachedLookup::SqliteInterrupted,
+                            precharged_bytes: charge,
+                        },
+                    );
+                    return (charge, false);
+                }
+                self.state = AgyBatchState::TerminalError {
+                    path: summaries_db,
+                    kind: TerminalAgyOpenError::SqliteOther,
+                };
+                return (0, false);
+            }
+        };
+        if !has_table {
+            drop(conn);
+            let prev = std::mem::replace(&mut self.state, AgyBatchState::MissingStoreDir);
+            if let AgyBatchState::Ready { store_dir: dir, .. } = prev {
+                self.state = AgyBatchState::MissingSummariesOrTable { store_dir: dir };
+            }
+            return (MIN_SQLITE_ROW_OVERHEAD.min(remaining_total_bytes), false);
+        }
+
+        let current_session_budget = max_bytes_per_session.min(remaining_total_bytes);
+        let lookahead_pool = remaining_total_bytes.saturating_sub(current_session_budget);
+        let max_lookahead_by_pool = lookahead_pool / 1024;
+        let chunk_cap = AGY_BATCH_CHUNK_SESSIONS
+            .min(max_remaining_inspections.max(1))
+            .min(max_remaining_results.max(1))
+            .min(1_usize.saturating_add(max_lookahead_by_pool));
+
+        let mut chunk_bytes_accum: usize = 0;
+        let mut first_row_bytes: usize = 0;
+        let mut stopped_before_current = false;
+        {
+            let mut stmt = match conn.prepare(SQL_LOOKUP_AGY_SUMMARY) {
+                Ok(s) => s,
+                Err(source) => {
+                    if is_sqlite_interrupt_source(&source) {
+                        let charge = MIN_SQLITE_ROW_OVERHEAD.min(remaining_total_bytes);
+                        rows.insert(
+                            current_session_id.to_owned(),
+                            AgyCachedEntry {
+                                lookup: AgyCachedLookup::SqliteInterrupted,
+                                precharged_bytes: charge,
+                            },
+                        );
+                        return (charge, false);
+                    }
+                    self.state = AgyBatchState::TerminalError {
+                        path: summaries_db,
+                        kind: TerminalAgyOpenError::SqliteOther,
+                    };
+                    return (0, false);
+                }
+            };
+
+            let mut loaded_count: usize = 0;
+            for sid in upcoming_agy_ids {
+                if loaded_count >= chunk_cap {
+                    break;
+                }
+                if rows.contains_key(sid) {
+                    continue;
+                }
+                if stop.should_stop() {
+                    if loaded_count == 0 {
+                        stopped_before_current = true;
+                    }
+                    break;
+                }
+                let row_rem_total = if loaded_count == 0 {
+                    current_session_budget
+                } else {
+                    let lookahead_spent = chunk_bytes_accum.saturating_sub(first_row_bytes);
+                    lookahead_pool.saturating_sub(lookahead_spent)
+                };
+                if row_rem_total < MIN_SQLITE_ROW_OVERHEAD {
+                    if loaded_count == 0 {
+                        rows.insert(
+                            sid.clone(),
+                            AgyCachedEntry {
+                                lookup: AgyCachedLookup::SqliteInterrupted,
+                                precharged_bytes: row_rem_total,
+                            },
+                        );
+                        chunk_bytes_accum = chunk_bytes_accum.saturating_add(row_rem_total);
+                    }
+                    break;
+                }
+                let effective_row_budget = max_bytes_per_session.min(row_rem_total);
+                let per_row_rem = effective_row_budget.saturating_sub(MIN_SQLITE_ROW_OVERHEAD);
+                let modified_cap = 128_usize.min(per_row_rem);
+                let rem_after_mod = per_row_rem.saturating_sub(modified_cap);
+                let title_cap = MAX_SUMMARY_FIELD_BYTES.min(rem_after_mod / 2);
+                let workspace_cap =
+                    MAX_SUMMARY_FIELD_BYTES.min(rem_after_mod.saturating_sub(title_cap));
+
+                let fetched = stmt
+                    .query_row(
+                        params![
+                            i64::try_from(title_cap).unwrap_or(0),
+                            i64::try_from(workspace_cap).unwrap_or(0),
+                            i64::try_from(modified_cap).unwrap_or(0),
+                            sid,
+                            UNICODE_WHITESPACE_CHARS
+                        ],
+                        read_agy_summary_row_tuple,
+                    )
+                    .optional();
+                match fetched {
+                    Ok(Some(row)) => {
+                        let row_bytes = MIN_SQLITE_ROW_OVERHEAD
+                            .saturating_add(row.0)
+                            .saturating_add(row.2)
+                            .saturating_add(row.4)
+                            .saturating_add(row.9)
+                            .min(effective_row_budget);
+                        if loaded_count == 0 {
+                            first_row_bytes = row_bytes;
+                        }
+                        chunk_bytes_accum = chunk_bytes_accum.saturating_add(row_bytes);
+                        rows.insert(
+                            sid.clone(),
+                            AgyCachedEntry {
+                                lookup: AgyCachedLookup::Present(row),
+                                precharged_bytes: row_bytes,
+                            },
+                        );
+                        loaded_count += 1;
+                    }
+                    Ok(None) => {
+                        let row_bytes = MIN_SQLITE_ROW_OVERHEAD.min(effective_row_budget);
+                        if loaded_count == 0 {
+                            first_row_bytes = row_bytes;
+                        }
+                        chunk_bytes_accum = chunk_bytes_accum.saturating_add(row_bytes);
+                        rows.insert(
+                            sid.clone(),
+                            AgyCachedEntry {
+                                lookup: AgyCachedLookup::Missing,
+                                precharged_bytes: row_bytes,
+                            },
+                        );
+                        loaded_count += 1;
+                    }
+                    Err(source) => {
+                        if is_sqlite_interrupt_source(&source) {
+                            if loaded_count == 0 {
+                                rows.insert(
+                                    sid.clone(),
+                                    AgyCachedEntry {
+                                        lookup: AgyCachedLookup::SqliteInterrupted,
+                                        precharged_bytes: effective_row_budget,
+                                    },
+                                );
+                                chunk_bytes_accum =
+                                    chunk_bytes_accum.saturating_add(effective_row_budget);
+                            }
+                        } else if loaded_count == 0 {
+                            drop(stmt);
+                            drop(conn);
+                            self.state = AgyBatchState::TerminalError {
+                                path: summaries_db,
+                                kind: TerminalAgyOpenError::SqliteOther,
+                            };
+                            return (chunk_bytes_accum, false);
+                        } else {
+                            *pending_terminal_error =
+                                Some((summaries_db.clone(), TerminalAgyOpenError::SqliteOther));
+                            *unreported_late_error = Some((
+                                sid.clone(),
+                                summaries_db.clone(),
+                                TerminalAgyOpenError::SqliteOther,
+                            ));
+                            rows.insert(
+                                sid.clone(),
+                                AgyCachedEntry {
+                                    lookup: AgyCachedLookup::TerminalError {
+                                        path: summaries_db,
+                                        kind: TerminalAgyOpenError::SqliteOther,
+                                    },
+                                    precharged_bytes: 0,
+                                },
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        drop(conn);
+        (chunk_bytes_accum, stopped_before_current)
+    }
+}
+
+fn is_sqlite_interrupt_source(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi_err, _)
+            if ffi_err.code == rusqlite::ErrorCode::OperationInterrupted
+    )
+}
+
+fn sqlite_interrupt_err(path: &Path) -> TranscriptError {
+    TranscriptError::Sqlite {
+        path: path.to_path_buf(),
+        source: rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            Some("source scan byte budget insufficient for SQLite catalog probe".to_owned()),
+        ),
+    }
+}
+
+fn read_agy_summary_row_tuple(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgySummaryRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+    ))
+}
+
 struct AgySummaryMeta {
     title: Option<String>,
     working_directory: Option<PathBuf>,
@@ -57,6 +571,7 @@ pub(crate) fn read_page(
     validated_cursor: Option<&CursorPayload>,
     stop: Option<&PageStop<'_>>,
     stats: &mut PageReadStats,
+    batch: Option<&AgySummaryBatch>,
 ) -> Result<TranscriptPage, TranscriptError> {
     if let Some(c) = validated_cursor {
         if c.driver != DRIVER_ID {
@@ -66,22 +581,66 @@ pub(crate) fn read_page(
         }
     }
 
-    let Some(store_dir) = open_agy_store_dir(&request.root)? else {
-        return Err(TranscriptError::SessionNotFound {
-            harness: Harness::Agy,
-            session_id: request.session_id.clone(),
-        });
+    let owned_store_dir;
+    let store_dir = if let Some(b) = batch {
+        match &b.state {
+            AgyBatchState::MissingStoreDir => {
+                return Err(TranscriptError::SessionNotFound {
+                    harness: Harness::Agy,
+                    session_id: request.session_id.clone(),
+                });
+            }
+            AgyBatchState::TerminalError { path, kind } => {
+                return Err(kind.to_transcript_error(path));
+            }
+            AgyBatchState::MissingSummariesOrTable { store_dir }
+            | AgyBatchState::Ready { store_dir, .. } => store_dir,
+            AgyBatchState::Uninitialized => {
+                let Some(d) = open_agy_store_dir(&request.root)? else {
+                    return Err(TranscriptError::SessionNotFound {
+                        harness: Harness::Agy,
+                        session_id: request.session_id.clone(),
+                    });
+                };
+                owned_store_dir = d;
+                &owned_store_dir
+            }
+        }
+    } else {
+        let Some(d) = open_agy_store_dir(&request.root)? else {
+            return Err(TranscriptError::SessionNotFound {
+                harness: Harness::Agy,
+                session_id: request.session_id.clone(),
+            });
+        };
+        owned_store_dir = d;
+        &owned_store_dir
     };
+
     let initial_budget = request.limits.max_source_scan_bytes;
     let mut remaining_scan = initial_budget;
     let summaries_db_path = store_dir.path().join("conversation_summaries.db");
-    let meta = match lookup_top_level_summary(
-        &store_dir,
-        &request.session_id,
-        initial_budget,
-        &mut remaining_scan,
-        stats,
-    ) {
+    let lookup_res = match batch.map(|b| &b.state) {
+        Some(AgyBatchState::MissingSummariesOrTable { .. }) => Ok(None),
+        Some(AgyBatchState::Ready { rows, .. }) if rows.contains_key(&request.session_id) => {
+            lookup_batched_top_level_summary(
+                rows,
+                &summaries_db_path,
+                &request.session_id,
+                initial_budget,
+                &mut remaining_scan,
+                stats,
+            )
+        }
+        _ => lookup_top_level_summary(
+            store_dir,
+            &request.session_id,
+            initial_budget,
+            &mut remaining_scan,
+            stats,
+        ),
+    };
+    let meta = match lookup_res {
         Ok(Some(m)) => m,
         Ok(None) => {
             return Err(TranscriptError::SessionNotFound {
@@ -228,6 +787,81 @@ fn open_agy_store_dir(root: &TranscriptRoot) -> Result<Option<AdmittedDir>, Tran
     }
 }
 
+fn lookup_batched_top_level_summary(
+    rows: &HashMap<String, AgyCachedEntry>,
+    summaries_db_path: &Path,
+    session_id: &str,
+    initial_budget: usize,
+    remaining_scan: &mut usize,
+    stats: &mut PageReadStats,
+) -> Result<Option<AgySummaryMeta>, TranscriptError> {
+    if initial_budget < MIN_SQLITE_ROW_OVERHEAD {
+        *remaining_scan = 0;
+        stats.budget_exhausted = true;
+        stats.scanned_source_bytes = initial_budget;
+        return Err(sqlite_interrupt_err(summaries_db_path));
+    }
+    let Some(entry) = rows.get(session_id) else {
+        return Ok(None);
+    };
+    let cached = match &entry.lookup {
+        AgyCachedLookup::Missing => {
+            *remaining_scan = remaining_scan.saturating_sub(MIN_SQLITE_ROW_OVERHEAD);
+            stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
+            return Ok(None);
+        }
+        AgyCachedLookup::SqliteInterrupted => {
+            *remaining_scan = 0;
+            stats.budget_exhausted = true;
+            stats.scanned_source_bytes = initial_budget;
+            return Err(sqlite_interrupt_err(summaries_db_path));
+        }
+        AgyCachedLookup::TerminalError { path, kind } => {
+            return Err(kind.to_transcript_error(path));
+        }
+        AgyCachedLookup::Present(row) => row,
+    };
+
+    *remaining_scan = remaining_scan.saturating_sub(MIN_SQLITE_ROW_OVERHEAD);
+    stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
+
+    let modified_cap = 128_usize.min(*remaining_scan);
+    let rem_after_modified = remaining_scan.saturating_sub(modified_cap);
+    let title_cap = MAX_SUMMARY_FIELD_BYTES.min(rem_after_modified / 2);
+    let workspace_cap = MAX_SUMMARY_FIELD_BYTES.min(rem_after_modified.saturating_sub(title_cap));
+
+    let clipped_row: AgySummaryRow = (
+        cached.0,
+        cached
+            .1
+            .as_ref()
+            .map(|b| b[..b.len().min(title_cap)].to_vec()),
+        cached.2,
+        cached
+            .3
+            .as_ref()
+            .map(|b| b[..b.len().min(workspace_cap)].to_vec()),
+        cached.4,
+        cached
+            .5
+            .as_ref()
+            .map(|b| b[..b.len().min(modified_cap)].to_vec()),
+        cached.6.clone(),
+        cached.7,
+        cached.8,
+        cached.9,
+    );
+    Ok(decode_agy_summary_row(
+        clipped_row,
+        title_cap,
+        workspace_cap,
+        modified_cap,
+        initial_budget,
+        remaining_scan,
+        stats,
+    ))
+}
+
 fn lookup_top_level_summary(
     store_dir: &AdmittedDir,
     session_id: &str,
@@ -240,8 +874,14 @@ fn lookup_top_level_summary(
     }
     let summaries_db = store_dir.path().join("conversation_summaries.db");
     let mut conn = store_dir.open_sqlite_leaf_250ms("conversation_summaries.db")?;
+    if initial_budget < MIN_SQLITE_ROW_OVERHEAD {
+        *remaining_scan = 0;
+        stats.budget_exhausted = true;
+        stats.scanned_source_bytes = initial_budget;
+        return Err(sqlite_interrupt_err(&summaries_db));
+    }
     conn.install_scan_budget(initial_budget);
-    *remaining_scan = remaining_scan.saturating_sub(32);
+    *remaining_scan = remaining_scan.saturating_sub(MIN_SQLITE_ROW_OVERHEAD);
     stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
     let has_table: bool = conn
         .query_row(
@@ -264,19 +904,7 @@ fn lookup_top_level_summary(
 
     let row: Option<AgySummaryRow> = conn
         .query_row(
-            "SELECT COALESCE(length(CAST(title AS BLOB)), 0), \
-                    substr(CAST(title AS BLOB), 1, ?1), \
-                    COALESCE(length(CAST(workspace_uris AS BLOB)), 0), \
-                    substr(CAST(workspace_uris AS BLOB), 1, ?2), \
-                    COALESCE(length(CAST(last_modified_time AS BLOB)), 0), \
-                    substr(CAST(last_modified_time AS BLOB), 1, ?3), \
-                    typeof(nesting_depth), \
-                    CASE WHEN typeof(nesting_depth) = 'integer' THEN nesting_depth ELSE -1 END, \
-                    COALESCE(length(TRIM(CAST(COALESCE(parent_conversation_id, '') AS TEXT), ?5)), 0), \
-                    COALESCE(length(CAST(COALESCE(parent_conversation_id, '') AS BLOB)), 0) \
-             FROM conversation_summaries \
-             WHERE conversation_id = ?4 \
-             LIMIT 1",
+            SQL_LOOKUP_AGY_SUMMARY,
             params![
                 i64::try_from(title_cap).unwrap_or(0),
                 i64::try_from(workspace_cap).unwrap_or(0),
@@ -284,20 +912,7 @@ fn lookup_top_level_summary(
                 session_id,
                 UNICODE_WHITESPACE_CHARS
             ],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            },
+            read_agy_summary_row_tuple,
         )
         .optional()
         .map_err(|source| TranscriptError::Sqlite {
@@ -353,7 +968,10 @@ fn decode_agy_summary_row(
         *remaining_scan -= raw_row_bytes;
         stats.scanned_source_bytes = initial_budget.saturating_sub(*remaining_scan);
     }
-    if title_raw_len > title_cap || workspace_raw_len > workspace_cap {
+    if title_raw_len > title_cap
+        || workspace_raw_len > workspace_cap
+        || modified_raw_len > modified_cap
+    {
         stats.budget_exhausted = true;
     }
 
@@ -418,16 +1036,16 @@ fn has_truncated_field(obj: &serde_json::Map<String, Value>, field_name: &str) -
 fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(line) else {
         return ParsedJsonlLine {
-            discovered_title: None,
-            blocks: Vec::new(),
             malformed: true,
+            tool_pairing: JsonlToolPairing::Reset,
+            ..ParsedJsonlLine::default()
         };
     };
     let Some(kind) = obj.get("type").and_then(Value::as_str) else {
         return ParsedJsonlLine {
-            discovered_title: None,
-            blocks: Vec::new(),
             malformed: true,
+            tool_pairing: JsonlToolPairing::Reset,
+            ..ParsedJsonlLine::default()
         };
     };
     let timestamp = obj
@@ -435,6 +1053,7 @@ fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
         .and_then(Value::as_str)
         .and_then(parse_rfc3339_normalized);
     let mut blocks = Vec::new();
+    let mut tool_pairing = JsonlToolPairing::Reset;
 
     match kind {
         "USER_INPUT" => {
@@ -472,14 +1091,18 @@ fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
                     pre_truncated: has_truncated_field(&obj, "content"),
                 });
             }
+            let mut offered_tool_names = Vec::new();
             if let Some(calls) = obj.get("tool_calls").and_then(Value::as_array) {
                 let tc_trunc = has_truncated_field(&obj, "tool_calls");
                 for call in calls {
                     if let Some(call_obj) = call.as_object() {
-                        let name = call_obj
+                        let explicit_name = call_obj
                             .get("name")
                             .and_then(Value::as_str)
-                            .unwrap_or("tool");
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let name = explicit_name.unwrap_or("tool");
+                        offered_tool_names.push(name.to_owned());
                         let call_id = call_obj
                             .get("id")
                             .or_else(|| call_obj.get("call_id"))
@@ -499,16 +1122,27 @@ fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
                     }
                 }
             }
+            if !offered_tool_names.is_empty() {
+                tool_pairing = JsonlToolPairing::OfferToolCalls(offered_tool_names);
+            }
         }
         "GENERIC" => {
             let status_err = obj.get("status").and_then(Value::as_str).is_some_and(|st| {
-                st.eq_ignore_ascii_case("error") || st.eq_ignore_ascii_case("failed")
+                st.eq_ignore_ascii_case("error")
+                    || st.eq_ignore_ascii_case("failed")
+                    || st.eq_ignore_ascii_case("failure")
+                    || st.eq_ignore_ascii_case("cancelled")
+                    || st.eq_ignore_ascii_case("canceled")
+                    || st.eq_ignore_ascii_case("aborted")
+                    || st.eq_ignore_ascii_case("timeout")
+                    || st.eq_ignore_ascii_case("timed_out")
             });
-            let has_error_field = obj.get("error").is_some_and(|v| !v.is_null());
-            let non_zero_exit = obj
-                .get("exit_code")
-                .and_then(Value::as_i64)
-                .is_some_and(|c| c != 0);
+            let has_error_field = obj
+                .get("error")
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+            let non_zero_exit = obj.get("exit_code").is_some_and(|v| {
+                v.as_i64().is_some_and(|c| c != 0) || v.as_u64().is_some_and(|c| c != 0)
+            });
             let is_error = if obj.contains_key("status")
                 || obj.contains_key("error")
                 || obj.contains_key("exit_code")
@@ -525,12 +1159,20 @@ fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
                 .get("tool_name")
                 .or_else(|| obj.get("name"))
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             let call_id = obj
                 .get("call_id")
                 .or_else(|| obj.get("id"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let source_eligible_for_pairing =
+                obj.get("source").and_then(Value::as_str).is_none_or(|src| {
+                    src.eq_ignore_ascii_case("TOOL") || src.eq_ignore_ascii_case("MODEL")
+                });
+            if source_eligible_for_pairing {
+                tool_pairing = JsonlToolPairing::ConsumeNextToolCall;
+            }
             blocks.push(RawTurnBlock::ToolResult {
                 timestamp,
                 tool_name,
@@ -564,5 +1206,6 @@ fn parse_agy_transcript_line(line: &[u8]) -> ParsedJsonlLine {
         discovered_title: None,
         blocks,
         malformed: false,
+        tool_pairing,
     }
 }

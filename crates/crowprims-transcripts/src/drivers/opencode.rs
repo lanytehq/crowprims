@@ -288,8 +288,19 @@ pub(crate) fn read_page(
     let initial_budget = request.limits.max_source_scan_bytes;
     let db_path = oc_dir.path().join(&db_filename);
     let mut conn = oc_dir.open_sqlite_leaf_250ms(&db_filename)?;
+    if initial_budget < MIN_SQLITE_ROW_OVERHEAD {
+        stats.budget_exhausted = true;
+        stats.scanned_source_bytes = initial_budget;
+        return Err(TranscriptError::Sqlite {
+            path: db_path,
+            source: rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                Some("source scan byte budget insufficient for SQLite catalog probe".to_owned()),
+            ),
+        });
+    }
     conn.install_scan_budget(initial_budget);
-    stats.scanned_source_bytes = MIN_SQLITE_ROW_OVERHEAD.min(initial_budget);
+    stats.scanned_source_bytes = MIN_SQLITE_ROW_OVERHEAD;
     let present_tables = match query_allowlisted_tables(&conn, &db_path) {
         Ok(t) => t,
         Err(err) => {

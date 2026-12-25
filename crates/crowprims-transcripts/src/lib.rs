@@ -587,7 +587,56 @@ pub(crate) fn read_transcript_page_with_stats(
         }
     };
 
-    drivers::dispatch_read_page(request, validated_cursor.as_ref(), stop, stats)
+    drivers::dispatch_read_page(request, validated_cursor.as_ref(), stop, stats, None)
+}
+
+pub(crate) fn read_transcript_page_with_agy_batch(
+    request: &TranscriptPageRequest,
+    stop: Option<&PageStop<'_>>,
+    stats: &mut PageReadStats,
+    agy_batch: Option<&drivers::agy::AgySummaryBatch>,
+) -> Result<TranscriptPage, TranscriptError> {
+    request.limits.validate()?;
+    let forbid_colon = request.harness != Harness::OpenCode;
+    if !crowprims_store::is_safe_session_segment(
+        &request.session_id,
+        MAX_SESSION_ID_CHARS,
+        forbid_colon,
+    ) {
+        return Err(TranscriptError::InvalidRequest(
+            "session_id is empty, oversized, or contains forbidden path/control characters",
+        ));
+    }
+
+    let validated_cursor = match &request.mode {
+        PageMode::Forward {
+            after_cursor: Some(raw),
+        }
+        | PageMode::After { cursor: raw } => Some(decode_and_validate_cursor(
+            raw,
+            request.harness,
+            &request.session_id,
+        )?),
+        PageMode::Forward { after_cursor: None } => None,
+        PageMode::Around { target_seq } => {
+            if *target_seq > MAX_SAFE_SEQ {
+                return Err(TranscriptError::InvalidRequest(
+                    "target_seq exceeds IEEE-754 safe integer maximum (2^53 - 1)",
+                ));
+            }
+            None
+        }
+        PageMode::Tail { last_n } => {
+            if *last_n == 0 || *last_n > HARD_MAX_ITEMS {
+                return Err(TranscriptError::InvalidRequest(
+                    "tail last_n must be between 1 and 500",
+                ));
+            }
+            None
+        }
+    };
+
+    drivers::dispatch_read_page(request, validated_cursor.as_ref(), stop, stats, agy_batch)
 }
 
 pub(crate) const fn encode_seq(primary_pos: u64, sub_item_ordinal: u64) -> Option<u64> {
@@ -924,6 +973,8 @@ pub(crate) fn system_time_to_rfc3339(st: std::time::SystemTime) -> Option<String
 pub type PostAdmitHook = Box<dyn Fn(&Path) + Send + Sync>;
 
 static TEST_POST_ADMIT_HOOK: std::sync::Mutex<Option<PostAdmitHook>> = std::sync::Mutex::new(None);
+static TEST_PRE_SQLITE_OPEN_HOOK: std::sync::Mutex<Option<PostAdmitHook>> =
+    std::sync::Mutex::new(None);
 
 /// Install or clear an internal test hook invoked immediately after ancestor
 /// directory admission and immediately before leaf file / `SQLite` opening, used
@@ -936,8 +987,27 @@ pub fn set_test_post_admit_hook(hook: Option<PostAdmitHook>) {
     *slot = hook;
 }
 
+/// Install or clear an internal test hook invoked immediately after pre-open
+/// directory/sidecar verification and before `SQLite` connection opening.
+#[doc(hidden)]
+pub fn set_test_pre_sqlite_open_hook(hook: Option<PostAdmitHook>) {
+    let mut slot = TEST_PRE_SQLITE_OPEN_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = hook;
+}
+
 pub(crate) fn run_post_admit_hook(target: &Path) {
     let slot = TEST_POST_ADMIT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ref hook) = *slot {
+        hook(target);
+    }
+}
+
+pub(crate) fn run_pre_sqlite_open_hook(target: &Path) {
+    let slot = TEST_PRE_SQLITE_OPEN_HOOK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(ref hook) = *slot {
