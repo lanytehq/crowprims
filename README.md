@@ -51,6 +51,8 @@ crowprims-transcripts = "0.6.1"
 # crowprims-transcripts = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.1" }
 ```
 
+Keep all `crowprims` and `crowprims-*` crates on the same version (`crowprims-sessions` and `crowprims-transcripts` both require internal `crowprims-store` at their exact release version).
+
 Official tags are GPG-signed. `SHA256SUMS` and `SHA512SUMS` are each signed with minisign and OpenPGP. Read [docs/security/README.md](docs/security/README.md) before trusting a download.
 
 See [`docs/README.md`](docs/README.md) for the driver boundary and `v0` schemas. The deterministic [`release demo`](crates/crowprims-sessions/examples/release_demo.rs) covers list, lookup, and search against fixed synthetic fixtures; run `make demo-release`. The [`session census demo`](demos/session-census/README.md) is a separate bounded live-host check; its raw JSON stays local.

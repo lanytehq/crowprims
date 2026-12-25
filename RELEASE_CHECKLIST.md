@@ -136,6 +136,12 @@ the pin in the tagged commit. To change one:
   (including `limensafe audit-publish` across all remote refs), and the cut
   notes and changelog compare links present.
 - [ ] Main CI is green on this exact commit. Preflight alone is not enough.
+- [ ] Confirm on crates.io that all five crate names in
+  `config/release/publishable-crates.txt` are either unclaimed (initial
+  bootstrap) or already owned by the maintainer; stop if any name is held by
+  another owner. Because the GitHub release becomes immutable in §4 before the
+  first crates.io upload in §5, a registry name collision discovered after
+  tagging cannot be corrected in the signed release notes.
 
 ## 2. Tag
 
@@ -278,7 +284,13 @@ declaration (`config/release/release-definition.json`,
   re-reading, and a failed verification is investigated and corrected with a new
   version.
 
-## 5. crates.io (PDR-0010 §3, PDR-0011 Cargo profile)
+## 5. crates.io (crucible PDR-0010 §3, crucible PDR-0011 Cargo profile)
+
+Pre-tag crates.io name availability/ownership for all five crates in
+`config/release/publishable-crates.txt` must already have been confirmed at the
+end of §1 before cutting the tag (the GitHub release becomes immutable in §4
+before the first crates.io upload, so a name collision discovered here cannot
+be corrected in the signed release notes).
 
 Run only after `make release-publish` finishes with `outcome=complete` (`exit 0`).
 The maintainer steps never compile release code locally: credential-free CI
@@ -286,7 +298,11 @@ compiles and verifies each `.crate` archive and records its SHA-256; local
 `cargo package --no-verify` reproduces that archive byte for byte; and
 `cargo publish --no-verify` uploads strictly through
 `scripts/release-cargo-provider.py`, which releases the token only for that
-exact crate, version and SHA-256 `cksum`.
+exact crate, version and SHA-256 `cksum`. If a remaining crate upload cannot
+complete after any crate from the release (in an earlier wave or earlier in the
+same wave) has already landed on crates.io, fix forward with a new patch
+version; published crates.io versions and the immutable GitHub release are
+permanent.
 
 Crates publish in `make release-crates-list` topological waves:
 1. **Tier 0 (leaf crates, verified in `release.yml` `crate-check`):**
