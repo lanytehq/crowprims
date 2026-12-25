@@ -164,8 +164,9 @@ fn bare_invocation_displays_help_overview_while_parse_errors_never_echo_inputs()
         String::from_utf8_lossy(&bare.stdout),
         String::from_utf8_lossy(&bare.stderr)
     );
+    let expected_usage = format!("Usage: crowprims{} <COMMAND>", std::env::consts::EXE_SUFFIX);
     assert!(
-        combined.contains("Usage: crowprims <COMMAND>"),
+        combined.contains(&expected_usage),
         "bare crowprims must display command usage overview: {combined}"
     );
     assert!(
