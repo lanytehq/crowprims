@@ -12,12 +12,27 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-25
+
 ### Added
 
+- First `crates.io` publication of the five workspace library crates
+  (`crowprims-store`, `crowprims-controllers`, `crowprims-sessions`, and
+  `crowprims` under `MIT OR Apache-2.0`, plus `crowprims-transcripts` under
+  `(MIT OR Apache-2.0) AND Unicode-3.0`), with topological CI `.crate`
+  verification (`release.yml` Tier-0 `crate-check` plus tag-bound
+  `crates-verify.yml` for Tier 1 and Tier 2), exact-`cksum` credential-provider
+  upload (`scripts/release-cargo-provider.py`), and exact-version workspace
+  dependency pinning (`crowprims-store = "=0.6.1"`). `crowprims-cli`
+  (distributed via signed GitHub Release archives) and `crowprims-testkit`
+  remain `publish = false` (`ADR-0002`).
 - `crowprims search-text --source-root <harness>=<path>` repeatable CLI flag
-  (mutually exclusive with `--home`, requiring `--liveness all`) exposing cold-backup
-  and forensic `TextSearchRequest::from_source_roots` store scans with `stderr`
-  source-root path redaction.
+  (mutually exclusive with `--home`, requiring `--liveness all`) exposing
+  cold-backup and forensic `TextSearchRequest::from_source_roots` store scans
+  with `stderr` source-root path redaction.
+- Release tag-message pre-seeding from `docs/releases/vX.Y.Z.md` and `HEAD`'s
+  validated three-line attribution footer (`--validate-commit-footer HEAD` in
+  `make release-preflight`).
 
 ### Changed
 
@@ -31,6 +46,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Human `crowprims transcript` output moves `next_cursor` off the top `session`
   header line onto a dedicated trailing `next_cursor\t<token>` footer line when
   present (`--json` wire output unchanged).
+- `deny.toml` explicitly bans unapproved YAML and JCS crates
+  (`serde_json_canonicalizer`, `serde_yaml`, `serde_yaml_ng`, `serde_yml`, and
+  `unsafe-libyaml`) to preserve the `yamlprims` / `canonprims` dependency
+  boundary.
 
 ### Fixed
 
@@ -39,8 +58,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   bounded `10 ms` retry strictly on clean `-wal`/`-shm` live-writer checkpoint
   transitions (still failing closed immediately on any symlink, reparse point,
   non-regular file, or directory/database swap), and `search_text` batches
-  read-only Agy `conversation_summaries.db` summary lookups into one short-lived
-  open per search call while preserving per-session scan byte accounting.
+  read-only Agy `conversation_summaries.db` summary lookups into bounded
+  `<= 32`-session chunks while preserving per-session scan byte accounting.
 - Agy `agy-sqlite-v1` `GENERIC` `ToolResult` parsing marks non-zero `exit_code`
   and failure/cancellation statuses as `is_error: true`, and propagates
   `tool_name` in FIFO order from immediately preceding `PLANNER_RESPONSE`
@@ -49,7 +68,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Agy `decode_agy_summary_row` now sets `budget_exhausted` when
   `last_modified_time` is byte-clipped under tight per-session scan budgets, and
   `grok-sqlite-v1`, `opencode-sqlite-v2`, and `agy-sqlite-v1` enforce a uniform
-  32-byte `sqlite_master` catalog-probe floor (`initial_budget < 32`).
+  32-byte `sqlite_master` catalog-probe floor (`initial_budget < 32`), resolving
+  both `v0.6.0` Known Limitations.
 
 ## [0.6.0] - 2026-12-23
 
@@ -265,7 +285,8 @@ First release slice. Observation only.
 - Provisional `v0` JSON schemas, driver-boundary decision record,
   five-cell native CI.
 
-[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/lanytehq/crowprims/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/lanytehq/crowprims/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/lanytehq/crowprims/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/lanytehq/crowprims/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/lanytehq/crowprims/releases/tag/v0.4.1

@@ -9,7 +9,7 @@
 
 The library is the product. The `crowprims` binary is a thin diagnostic wrapper and is not published to crates.io. Normalized records use the `v0` contracts in [docs/README.md](docs/README.md). Per-release notes are in [CHANGELOG.md](CHANGELOG.md).
 
-**Pre-1.0: APIs may still move.** That is about interface stability, not maturity. The library APIs, the `v0` contracts and the CLI flags may change between releases while they converge on stable contracts. Pin a tag and read the release notes before upgrading.
+**Pre-1.0: APIs may still move.** That is about interface stability, not maturity. The library APIs, the `v0` contracts and the CLI flags may change between releases while they converge on stable contracts. Pin a version or git tag and read the release notes before upgrading.
 
 ## What this is
 
@@ -33,18 +33,22 @@ The library is the product. The `crowprims` binary is a thin diagnostic wrapper 
 | ----- | ---- |
 | `crowprims` | Content-free facade over session discovery |
 | `crowprims-sessions` | Content-free drivers, normalized discovery, marker search, and recovery census |
-| `crowprims-store` | Internal content-free read-only filesystem and SQLite admission primitives |
+| `crowprims-store` | Internal content-free read-only filesystem and SQLite admission primitives (not a standalone stability surface) |
 | `crowprims-transcripts` | Opt-in stateless five-harness transcript reader and fair-budget text search (`DDR-0004`) |
 | `crowprims-controllers` | `controllers/v0` contract and feature-gated native protocol adapters. Not used by discovery or the CLI. |
-| `crowprims-testkit` | Deterministic fixtures |
-| `crowprims-cli` | Diagnostic CLI (`crowprims`); not published |
+| `crowprims-testkit` | Deterministic fixtures (`publish = false`) |
+| `crowprims-cli` | Diagnostic CLI (`crowprims`); distributed via signed GitHub Release archives (`publish = false`) |
 
-Pin a git tag (not on crates.io):
+Install from crates.io (or pin the GPG-signed git tag):
 
 ```toml
-crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.0" }
+crowprims-sessions = "0.6.1"
 # Optional content-bearing transcript reader and keyword/phrase search:
-crowprims-transcripts = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.0" }
+crowprims-transcripts = "0.6.1"
+
+# Or pinned to the GPG-signed git tag:
+# crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.1" }
+# crowprims-transcripts = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.1" }
 ```
 
 Official tags are GPG-signed. `SHA256SUMS` and `SHA512SUMS` are each signed with minisign and OpenPGP. Read [docs/security/README.md](docs/security/README.md) before trusting a download.
@@ -67,7 +71,7 @@ printf '%s\n' 'sensitive-term' | crowprims search-text --query-stdin --include-t
 
 `recovery-census` reads a JSON request and reports content-free session metadata from the roots named in that request. It does not return file contents.
 
-`transcript` and `search-text` use `crowprims-transcripts` for bounded, read-only conversation paging and Unicode `18.0.0` keyword/phrase search (or empty-query browse when `--query` and `--query-stdin` are omitted). `search-text` defaults `--since-hours` to `168` (`0` disables) and keeps both `--snippets` and `--include-tool-payloads` off unless requested; use `--query-stdin` instead of `--query` when the search string should not appear in process arguments (`argv`).
+`transcript` and `search-text` use `crowprims-transcripts` for bounded, read-only conversation paging and Unicode `18.0.0` keyword/phrase search (or empty-query browse when `--query` and `--query-stdin` are omitted). `search-text` defaults `--since-hours` to `168` (`0` disables), supports repeatable `--source-root <harness>=<path>` (with `--liveness all`) for cold-backup or forensic roots, and keeps both `--snippets` and `--include-tool-payloads` off unless requested; use `--query-stdin` instead of `--query` when the search string should not appear in process arguments (`argv`).
 
 All reports are locally sensitive: session IDs, paths, timestamps, process IDs, and warnings can reveal host activity. Keep JSON output local unless it has been deliberately reviewed and redacted.
 
