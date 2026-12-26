@@ -8,6 +8,115 @@
 
 ---
 
+## v0.6.1
+
+Publishes the five workspace library crates (`crowprims`, `crowprims-sessions`,
+`crowprims-transcripts`, `crowprims-controllers`, and internal `crowprims-store`)
+to crates.io for the first time, polishes `crowprims-cli` human ergonomics and
+cold-backup `--source-root` search, hardens read-only SQLite admission against
+concurrent live-WAL checkpoint transitions, improves Agy `ToolResult` fidelity,
+and resolves both `v0.6.0` known limitations.
+
+### Highlights
+
+- **First `crates.io` library publication (`ADR-0002`, crucible `PDR-0011`).**
+  Publishes `crowprims-store`, `crowprims-controllers`, `crowprims-sessions`,
+  and `crowprims` (`MIT OR Apache-2.0`), plus `crowprims-transcripts`
+  (`(MIT OR Apache-2.0) AND Unicode-3.0`), to crates.io in topological
+  verification waves (`release.yml` Tier-0 `crate-check` plus tag-bound
+  `crates-verify.yml` for Tier 1 and Tier 2), uploaded strictly through
+  `scripts/release-cargo-provider.py` with exact `cksum` verification. The
+  `v0.6.0` `publish = false` setting on those five library crates (and the
+  `README` note that library crates were not on crates.io) no longer holds
+  starting in `v0.6.1`; `crowprims-cli` (distributed via signed multi-platform
+  GitHub Release archives) and `crowprims-testkit` remain `publish = false`, and
+  internal `crowprims-store` is exact-pinned (`=0.6.1`).
+- **`crowprims-cli` ergonomics and cold-backup `--source-root` search.** Bare
+  `crowprims` renders built-in `--help` command usage
+  (`arg_required_else_help = true`) while invalid flags and operands continue to
+  emit non-echoing `stderr` diagnostics. Human `crowprims search-text` output
+  adds the `observed-live` / `not-observed` liveness column (matching
+  `crowprims list`) and appends aggregate coverage counts (`eligible`,
+  `inspected`, `unavailable`, `capped`, `skipped_budget`) to the summary footer
+  line; human `crowprims transcript` output moves `next_cursor` off the top
+  `session` header line onto a trailing `next_cursor\t<token>` footer line when
+  present (`--json` wire output unchanged). `crowprims search-text` also exposes
+  repeatable `--source-root <harness>=<path>` (mutually exclusive with `--home`,
+  requiring `--liveness all`) for cold-backup and forensic store scans with
+  `stderr` source-root path redaction.
+- **Concurrent live-WAL checkpoint resilience and Agy summary batching.**
+  `crowprims_store::open_readonly_wal_sqlite_with_timeout` and
+  `crowprims-transcripts` `AdmittedDir::open_sqlite_leaf_250ms` perform at most
+  one bounded `10 ms` retry strictly on clean `-wal`/`-shm` live-writer
+  checkpoint transitions (still failing closed immediately with zero retries on
+  any symlink, reparse point, non-regular file, unrecovered rollback journal, or
+  directory/database swap), and `search_text` batches read-only Agy
+  `conversation_summaries.db` lookups into bounded `<= 32`-session chunks while
+  preserving per-session scan byte accounting.
+- **Agy `ToolResult` fidelity and `v0.6.0` carry-forwards resolved.** Agy
+  `GENERIC` `ToolResult` items with non-zero `exit_code` or error/cancellation
+  status set `is_error: true`, and `tool_name` propagates in FIFO order from
+  immediately preceding `PLANNER_RESPONSE` `tool_calls` across contiguous turn
+  slices without misattributing mid-turn backward `Tail` slices. Resolves both
+  `v0.6.0` Known Limitations: byte-clipped Agy `last_modified_time` under tight
+  per-session scan budgets now sets `budget_exhausted` (`bytes_capped_sessions`),
+  and `grok-sqlite-v1`, `opencode-sqlite-v2`, and `agy-sqlite-v1` share a
+  uniform 32-byte `sqlite_master` catalog-probe floor (`initial_budget < 32`).
+
+### Behavioral & Migration Notes (0.6.0 -> 0.6.1)
+
+- `crowprims`, `crowprims-sessions`, `crowprims-transcripts`, and
+  `crowprims-controllers` introduce no breaking Rust API or `v0` JSON Schema
+  changes.
+- The `v0.6.0` `publish = false` setting on the five library crates (and the
+  `README` note that library crates were not on crates.io) no longer holds
+  starting in `v0.6.1`: `crowprims`, `crowprims-sessions`,
+  `crowprims-transcripts`, `crowprims-controllers`, and internal
+  `crowprims-store` are now `publish = true` on crates.io, while `crowprims-cli`
+  and `crowprims-testkit` remain `publish = false`. Consumers may depend on
+  crates.io releases or continue pinning GPG-signed git tags (`v0.6.1`). Do not
+  depend directly on `crowprims-store` (an internal helper crate exact-pinned at
+  `=0.6.1`, not a standalone stability surface). Because `crowprims-sessions`
+  and `crowprims-transcripts` both require `crowprims-store` at their exact
+  release version, keep all `crowprims` and `crowprims-*` crates on the same
+  version.
+- Human `crowprims search-text` TSV rows insert the `observed-live` /
+  `not-observed` liveness column between `working_directory` (`cwd`) and
+  `transcript_status` (matching the leading five columns of `crowprims list`)
+  and append coverage counts to the summary footer; human `crowprims transcript`
+  output moves `next_cursor` to a trailing `next_cursor\t<token>` footer line.
+  Callers parsing machine output should continue using `--json`, whose wire
+  contracts are unchanged.
+
+### Known Residuals
+
+- Under `#![forbid(unsafe_code)]` (using SQLite's built-in VFS rather than a
+  custom `unsafe` C `sqlite3_vfs`), upstream SQLite provides `readonly_shm=1`
+  and `immutable=1` but no `readonly_wal=1` URI flag. When `-shm` is absent,
+  `?immutable=1` creates zero sidecars; when `-shm` is present,
+  `?mode=ro&readonly_shm=1` prevents `-shm` creation, except in the
+  sub-millisecond post-admission / pre-`SHARED_LOCK` race window if a same-UID
+  live writer checkpoints and unlinks `-wal` and `-shm` right before
+  `PRAGMA schema_version;` acquires `SHARED_LOCK` (where `sqlite3WalOpen` can
+  leave an empty `0`-byte `-wal` before `readonly_shm=1` fails open and the
+  single `10 ms` retry re-opens cleanly via `?immutable=1`; `<db>` and `-shm`
+  are untouched, `DDR-0004` §4).
+
+### Install
+
+```toml
+# From crates.io:
+crowprims-sessions = "0.6.1"
+# Optional content-bearing transcript reader and keyword/phrase search:
+crowprims-transcripts = "0.6.1"
+
+# Or pinned to the GPG-signed git tag:
+# crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.1" }
+# crowprims-transcripts = { git = "https://github.com/lanytehq/crowprims", tag = "v0.6.1" }
+```
+
+---
+
 ## v0.6.0
 
 Adds the opt-in `crowprims-transcripts` crate (`read_transcript_page` and
@@ -153,55 +262,4 @@ immutable release publication checks.
 
 ```toml
 crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.5.0" }
-```
-
----
-
-## v0.4.1
-
-First public release. crowprims is a host-side census of coding-harness
-sessions: a library plus a diagnostic CLI that reads the content-free session
-metadata Claude Code, Codex, Grok, and OpenCode leave on the host.
-Pre-1.0: APIs may still move. Pin a git tag, not a crates.io version.
-
-Version 0.4.0 was tagged but not published; this release supersedes it.
-
-### Highlights
-
-- **Controller contract (`crowprims-controllers`).** A new, separately
-  governed crate defines the `controllers/v0` contract for operating owned
-  native coding-harness attachments: JSON Schema 2020-12 contracts, a
-  versioned semantic validation layer, sterile fixtures and an evidence
-  packet. Protocol adapters are opt-in features (`codex-app-server`, `acp`,
-  `opencode-http`, `claude-stream-json`); the default build has no adapter
-  dependencies. The census crates and CLI remain observation-only and do not
-  depend on it (ADR-0001).
-- **Signed, verifiable releases.** The tag is a GPG-signed annotated tag.
-  Release assets are CLI archives for linux-amd64, linux-arm64, darwin-arm64,
-  windows-amd64 and windows-arm64, a source archive, a CycloneDX SBOM, and the
-  licenses and NOTICE, all covered by `SHA256SUMS` and `SHA512SUMS`. Each
-  manifest carries a minisign signature and an OpenPGP signature. Expected
-  key fingerprints are committed in `keys/expected-fingerprints.txt`;
-  verification steps are in `docs/security/README.md` (ADR-0002).
-
-### Changed
-
-- Minimum supported Rust version is 1.89.0.
-- Dependency refresh, including `rsfulmen` 0.2.1 and `rusqlite` 0.43.
-- `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650
-  and RUSTSEC-2026-0659.
-- One dated `cargo-deny` advisory ignore, `RUSTSEC-2024-0449`
-  (`unsafe-libyaml`, unmaintained, no patched release); crowprims has no YAML
-  call sites.
-
-### Fixed
-
-- Release tooling reads a draft release's state with `gh release view`, and
-  proves a release absent only from the complete release list read with push
-  access. GitHub's get-release-by-tag endpoint does not return drafts.
-
-### Install
-
-```toml
-crowprims-sessions = { git = "https://github.com/lanytehq/crowprims", tag = "v0.4.1" }
 ```

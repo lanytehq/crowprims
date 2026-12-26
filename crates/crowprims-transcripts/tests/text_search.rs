@@ -2504,6 +2504,17 @@ fn agy_multi_session_search_batches_summaries_db_and_survives_live_wal_checkpoin
     // retries AND zero `N`-candidate re-open amplification in `search_text`!
     #[cfg(unix)]
     {
+        // Ensure any WAL/SHM sidecars left on disk if `churn_thread`'s final
+        // writer closed while a concurrent read-only `search_text` reader still
+        // held a lock are cleanly checkpointed and unlinked before planting the
+        // mid-open `-shm` symlink.
+        {
+            let cleanup_conn = Connection::open(&summaries_db).unwrap();
+            cleanup_conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+
         let conv_dir = agy_root.join("conversations");
         fs::create_dir_all(&conv_dir).unwrap();
         for i in 1..=4_u8 {
@@ -2528,7 +2539,9 @@ fn agy_multi_session_search_batches_summaries_db_and_survives_live_wal_checkpoin
             crowprims_transcripts::set_test_pre_sqlite_open_hook(Some(Box::new(move |leaf| {
                 if leaf == expected_db {
                     c.fetch_add(1, Ordering::SeqCst);
-                    let _ = std::os::unix::fs::symlink(&decoy_for_hook, &shm_path);
+                    let _ = fs::remove_file(&shm_path);
+                    std::os::unix::fs::symlink(&decoy_for_hook, &shm_path)
+                        .expect("plant mid-open -shm symlink");
                 }
             })));
         }
